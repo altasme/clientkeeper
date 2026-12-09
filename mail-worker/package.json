@@ -9,7 +9,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@altasme/webmail-kit": "github:altasme/webmail#140a973cc58af2ebf93a78101c0f98cab55a5298",
+    "@altasme/webmail-kit": "github:altasme/webmail#150ad0998f9fc6cb865f5f287642c66e4ad2b043",
     "postal-mime": "^4.2.1"
   }
 }

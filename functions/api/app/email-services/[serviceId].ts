@@ -10,7 +10,7 @@ import { cleanText, normalizeDateInput } from "../../../_lib/emailServices/valid
 
 export const onRequestGet: PagesFunction<EmailEnv, "serviceId"> = async ({ env, params }) => {
   if (!env.DB) return json(500, { error: "Not configured" });
-  const detail = await getServiceDetail(env.DB, param(params.serviceId));
+  const detail = await getServiceDetail(env.DB, param(params.serviceId), env);
   return detail ? json(200, detail) : json(404, { error: "Email service not found." });
 };
 

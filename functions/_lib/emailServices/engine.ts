@@ -37,7 +37,7 @@ import {
   type ServiceStatus,
 } from "./policy";
 import { auditStatement, clientActivityStatement, provisioningLogStatement, type Actor } from "./logs";
-import { PROVIDER_INBOUND_SOURCE, callProvider, type EmailHostingProvider, type ProviderError, type ProviderMailbox } from "./provider";
+import { PROVIDER_INBOUND_SOURCE, callProvider, type EmailHostingProvider, type InboundSource, type ProviderError, type ProviderMailbox, type ProviderName } from "./provider";
 import { reconcileMailboxes, type Discrepancy } from "./reconcile";
 import { normalizeLocalPart, normalizeSmtpProfileKey } from "./validation";
 
@@ -52,7 +52,7 @@ const PROVISIONABLE_SQL_LIST = PROVISIONABLE_SERVICE_STATUSES.map((s) => `'${s}'
 export interface ServiceRow {
   id: string;
   client_id: string;
-  provider: "zcom";
+  provider: ProviderName;
   provider_service_id: string | null;
   plan_id: string | null;
   plan_name_snapshot: string | null;
@@ -84,7 +84,7 @@ export interface MailboxRow {
   address: string;
   is_primary: number;
   status: MailboxStatus;
-  inbound_source: "cloudflare_email_routing" | "zcom_poll_sync";
+  inbound_source: InboundSource;
   provider_service_id: string | null;
   provider_mailbox_id: string | null;
   mail_account_id: string | null;
@@ -326,6 +326,47 @@ async function explainReservationFailure(db: D1Database, serviceId: string, now:
   return fail(409, "allowance_exhausted", "No mailbox slots are available on this service.", { allowance });
 }
 
+// The webmail bridge for a mailbox: a mail_accounts row (smtp_profile =
+// the MAIL_SMTP_PROFILES_JSON key that holds its login), access for the
+// staff member who made it, and email_mailboxes.mail_account_id. Shared by
+// manual fulfillment and API provisioning (§39), always inside the
+// caller's batch. mail_accounts.email_address is UNIQUE: an existing row
+// (e.g. from an earlier attempt) is reused and keeps its own smtp_profile;
+// it is only filled in if it had none.
+export function defaultSmtpProfileKey(serviceId: string, address: string): string {
+  // Same formula as src/lib/emailServicesApi.ts's defaultSmtpProfileKey,
+  // which the UI shows staff; keep the two in step.
+  const local = address.split("@")[0] ?? "mailbox";
+  return `client-${serviceId.replace(/[^a-z0-9]/gi, "").slice(0, 8)}-${local}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-").slice(0, 100);
+}
+
+function bridgeAccountStatements(
+  db: D1Database,
+  b: { mailboxId: string; address: string; displayName: string; smtpProfileKey: string; staffId: string | null; now: string }
+): D1PreparedStatement[] {
+  const out = [
+    db
+      .prepare(
+        `INSERT INTO mail_accounts (id, email_address, display_name, smtp_profile, inbound_enabled, outbound_enabled, is_active, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 1, 1, 1, ?, ?, ?) ON CONFLICT(email_address) DO NOTHING`
+      )
+      .bind(crypto.randomUUID(), b.address, b.displayName, b.smtpProfileKey, b.staffId, b.now, b.now),
+    db.prepare(`UPDATE mail_accounts SET smtp_profile = ?, updated_at = ? WHERE email_address = ? AND smtp_profile IS NULL`).bind(b.smtpProfileKey, b.now, b.address),
+  ];
+  if (b.staffId) {
+    out.push(
+      db
+        .prepare(
+          `INSERT INTO mail_account_access (account_id, user_id, can_send, granted_by, created_at)
+           SELECT id, ?, 1, ?, ? FROM mail_accounts WHERE email_address = ? ON CONFLICT(account_id, user_id) DO NOTHING`
+        )
+        .bind(b.staffId, b.staffId, b.now, b.address)
+    );
+  }
+  out.push(db.prepare(`UPDATE email_mailboxes SET mail_account_id = (SELECT id FROM mail_accounts WHERE email_address = ?) WHERE id = ?`).bind(b.address, b.mailboxId));
+  return out;
+}
+
 // reserved -> provisioning -> provider call -> active | failed | needs_review
 async function runProvisioning(db: D1Database, provider: EmailHostingProvider, mailbox: MailboxRow, password: string, actor: Actor, now: string): Promise<EngineResult<ProvisionOutcome>> {
   const service = (await loadService(db, mailbox.service_id))!;
@@ -364,6 +405,22 @@ async function runProvisioning(db: D1Database, provider: EmailHostingProvider, m
         .bind(result.value.providerMailboxId, result.value.providerServiceId, done, done, mailbox.id),
       db.prepare(`UPDATE email_services SET status = 'pending_setup', status_reason = NULL, updated_at = ? WHERE id = ? AND status = 'provisioning_error'`).bind(done, service.id)
     );
+    // Purelymail (§39): link the new mailbox to webmail straight away, so
+    // the IMAP sync and /mail pick it up once its login is added to
+    // MAIL_SMTP_PROFILES_JSON under this key. Z.com never got here.
+    if (provider.name === "purelymail") {
+      const client = await db.prepare(`SELECT business_name FROM clients WHERE id = ?`).bind(service.client_id).first<{ business_name: string }>();
+      statements.push(
+        ...bridgeAccountStatements(db, {
+          mailboxId: mailbox.id,
+          address: mailbox.address,
+          displayName: (client?.business_name?.trim() || mailbox.address).slice(0, 200),
+          smtpProfileKey: defaultSmtpProfileKey(service.id, mailbox.address),
+          staffId: actor.type === "staff" ? actor.id : null,
+          now: done,
+        })
+      );
+    }
   } else {
     providerError = result.error;
     // A "duplicate" from the provider means a mailbox with this address
@@ -563,14 +620,15 @@ export async function resolveMailbox(
 // ---------------------------------------------------------------------------
 // Manual fulfillment (CLAUDE.md §35)
 //
-// There is no real Z.com adapter. Until there is, a mailbox is created by a
-// human in Z.com's own dashboard, and these three functions are the
-// software around that manual step:
+// Written when Z.com had no adapter (§35). With Purelymail (§39) staff can
+// also create a mailbox straight from ClientKeeper (provisionMailbox), but
+// these stay for mailboxes made by hand in Purelymail's dashboard and for
+// client requests:
 //   requestMailboxByClient  client asks for a mailbox  -> reserved (no lease, held)
 //   fulfillMailboxManually  staff record what they made -> active (+ webmail bridge)
 //   declineMailboxRequest   staff turn a request down   -> discarded (address freed)
 // None of them calls a provider, and none of them accepts or stores a
-// password: the mailbox password is set in Z.com's dashboard, and the SMTP
+// password: the mailbox password is set in the host's dashboard, and the SMTP
 // password lives only in the mail worker's MAIL_SMTP_PROFILES_JSON secret.
 
 export interface ClientRequestInput {
@@ -705,7 +763,7 @@ export async function requestMailboxByClient(db: D1Database, input: ClientReques
 export interface ManualFulfillmentInput {
   serviceId: string;
   mailboxId: string;
-  // Z.com's own ids for the mailbox staff created in its dashboard.
+  // The host's own id for the mailbox (Purelymail: its full address).
   providerMailboxId: string;
   providerServiceId?: string | null;
   // Name of the entry in the mail worker's MAIL_SMTP_PROFILES_JSON secret
@@ -730,7 +788,7 @@ export interface ManualFulfillmentOutcome {
 
 // reserved | needs_review | failed -> active, using staff-entered provider
 // ids instead of a provider call. Staff are asserting ground truth: they
-// created the mailbox in Z.com's dashboard themselves.
+// created the mailbox in the host's dashboard themselves.
 //
 // Fulfilling twice is rejected: a second call on an already-active
 // mailbox returns 409 already_fulfilled and writes nothing. The
@@ -746,7 +804,7 @@ export async function fulfillMailboxManually(db: D1Database, input: ManualFulfil
   if (input.actor.type !== "staff" || !input.actor.id) return fail(403, "staff_only", "Only staff can fulfill a mailbox.");
 
   const providerMailboxId = typeof input.providerMailboxId === "string" ? input.providerMailboxId.trim().slice(0, 200) : "";
-  if (!providerMailboxId) return fail(400, "provider_mailbox_id_required", "Enter the Z.com mailbox id.");
+  if (!providerMailboxId) return fail(400, "provider_mailbox_id_required", "Enter the provider mailbox id (for Purelymail, the full address).");
   const providerServiceId = typeof input.providerServiceId === "string" && input.providerServiceId.trim() ? input.providerServiceId.trim().slice(0, 200) : null;
   let smtpProfileKey: string | null = null;
   if (input.createBridgeAccount) {
@@ -803,25 +861,7 @@ export async function fulfillMailboxManually(db: D1Database, input: ManualFulfil
   if (input.createBridgeAccount) {
     const client = await db.prepare(`SELECT business_name FROM clients WHERE id = ?`).bind(service.client_id).first<{ business_name: string }>();
     const displayName = (input.bridgeDisplayName?.trim() || client?.business_name?.trim() || claimed.address).slice(0, 200);
-    // mail_accounts.email_address is UNIQUE: reuse an existing row (e.g.
-    // from an earlier attempt) instead of failing. An existing row keeps
-    // its own smtp_profile; it is only filled in if it had none.
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO mail_accounts (id, email_address, display_name, smtp_profile, inbound_enabled, outbound_enabled, is_active, created_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 1, 1, 1, ?, ?, ?) ON CONFLICT(email_address) DO NOTHING`
-        )
-        .bind(crypto.randomUUID(), claimed.address, displayName, smtpProfileKey, input.actor.id, now, now),
-      db.prepare(`UPDATE mail_accounts SET smtp_profile = ?, updated_at = ? WHERE email_address = ? AND smtp_profile IS NULL`).bind(smtpProfileKey, now, claimed.address),
-      db
-        .prepare(
-          `INSERT INTO mail_account_access (account_id, user_id, can_send, granted_by, created_at)
-           SELECT id, ?, 1, ?, ? FROM mail_accounts WHERE email_address = ? ON CONFLICT(account_id, user_id) DO NOTHING`
-        )
-        .bind(input.actor.id, input.actor.id, now, claimed.address),
-      db.prepare(`UPDATE email_mailboxes SET mail_account_id = (SELECT id FROM mail_accounts WHERE email_address = ?) WHERE id = ?`).bind(claimed.address, claimed.id)
-    );
+    statements.push(...bridgeAccountStatements(db, { mailboxId: claimed.id, address: claimed.address, displayName, smtpProfileKey: smtpProfileKey!, staffId: input.actor.id, now }));
   }
   statements.push(
     db.prepare(`UPDATE email_services SET status = 'pending_setup', status_reason = NULL, updated_at = ? WHERE id = ? AND status = 'provisioning_error'`).bind(now, service.id),

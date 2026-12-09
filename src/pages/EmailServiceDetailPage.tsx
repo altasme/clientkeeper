@@ -270,7 +270,7 @@ export default function EmailServiceDetailPage() {
     const out: ReactNode[] = [];
     if (!canManage || cancelled) return out;
     // Manual fulfillment (CLAUDE.md §35): the mailbox was created by hand
-    // in Z.com's dashboard. Offered on any reserved/needs-review/failed row
+    // in the host's dashboard (Purelymail). Offered on any reserved/needs-review/failed row
     // (a client request, or recovering a staff attempt).
     if (MANUALLY_FULFILLABLE.includes(m.status)) {
       out.push(

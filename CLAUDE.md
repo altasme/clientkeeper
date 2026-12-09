@@ -1469,3 +1469,54 @@ All scratch files (wrangler config, `.dev.vars`, the local D1, the scripts) were
 - **The panel is trusted for its own users.** If a panel's own authentication is compromised, Webmail can't tell. The tenant boundary still caps the damage to that client's grantable mailboxes.
 - **Shared send limit.** SSO sends share the per-mailbox hourly limit and idempotency namespace with §37 password-login sends from the same mailbox.
 - **Not run against production** (no live Cloudflare action was taken), and not against the real Z.com SMTP server.
+
+---
+
+## 39. Purelymail replaces Z.com: a real provider adapter and IMAP inbound sync [2026-12-09]
+
+The operator's decision, verbatim: *"We're changing from z.com to purelymail as purelymail has an API unline z.com"*, then *"go with IMAP"* for inbound.
+
+### 39.1 What Purelymail's API does and doesn't cover
+
+Read from the spec (`https://news.purelymail.com/api/swagger-spec.js`, 2026-12-09). Every call is `POST https://purelymail.com/api/v0/<name>` with a JSON body and header `Purelymail-Api-Token`; success is `{ "result": … }`, failure `{ "code", "message" }`. Endpoints: users (`createUser` takes local part + `domainName`; `deleteUser`/`getUser`/`modifyUser` take the full address; `listUser` returns addresses), password-reset methods, routing rules, domains (`addDomain`, `getOwnershipCode`, `listDomains` with a per-domain MX/SPF/DKIM/DMARC pass/fail summary, `updateDomainSettings` incl. `recheckDns`, `deleteDomain`), app passwords, account credit. **No endpoint reads messages.** Mail is reachable only over IMAP (`imap.purelymail.com:993`), POP or SMTP (`smtp.purelymail.com:465/587`). Purelymail has one account-wide pool, no per-client "service".
+
+### 39.2 Adapter (`functions/_lib/emailServices/provider/purelymail.ts`)
+
+- `ProviderName` is now `"zcom" | "purelymail"`; `getEmailProvider("purelymail", env)` returns `PurelymailProvider` only when the `PURELYMAIL_API_TOKEN` secret is set, else the honest placeholder. `"zcom"` stays as a legacy name that always resolves to the placeholder. `DEFAULT_PROVIDER = "purelymail"`: `createService` writes it. Routes now pass `env` to `getEmailProvider` (`EmailEnv extends ProviderEnv`).
+- Mapping: `createMailbox` → `createUser` (`enablePasswordReset: false`, `sendWelcomeEmail: false`); `deleteMailbox`/`changeMailboxPassword`/`getMailboxDetails` → `deleteUser`/`modifyUser`/`getUser` by full address; `listMailboxes` → `listUser` filtered to the domain; `listDomains`/`getServiceDetails` → `listDomains`; `configureForwarding` → `createRoutingRule` for exactly that user (keepCopy adds the address itself as a target); `getUsage` → mailbox count only (no storage figures in the API). `providerMailboxId` = the full address; `providerServiceId` = null. The three message methods return `not_supported`.
+- Outcomes: a structured refusal is `not_performed`; a network error, 5xx or unparseable answer is `unknown` on writes (the engine holds the slot → `needs_review`) and `not_performed` on reads. There is no idempotency key at Purelymail; a retry after a lost answer gets "user exists" → `duplicate` → `needs_review`, never a second mailbox. **Unverified:** Purelymail's actual error `code` strings. `classify()` falls back on HTTP status and keywords; check the first real failures.
+- **API-provisioned mailboxes are bridged immediately.** On a successful Purelymail `createMailbox`, `runProvisioning` adds, in the same batch, the webmail bridge: a `mail_accounts` row with `smtp_profile = defaultSmtpProfileKey(serviceId, address)` (the same formula the fulfill modal already shows, now also exported from `engine.ts`; a test keeps the two copies equal), access for the staff member, and `mail_account_id`. The shared code is `bridgeAccountStatements()`, also used by manual fulfillment now.
+
+### 39.3 IMAP client (`@altasme/webmail-kit`, `src/imap.ts` + `src/imapTransport.ts`, commit `150ad09`)
+
+Read-only by construction: CAPABILITY → AUTHENTICATE PLAIN (or quoted LOGIN, ASCII only) → **EXAMINE** → `UID FETCH n:* (UID RFC822.SIZE)` → `UID FETCH <uid> (UID BODY.PEEK[])` → LOGOUT. No SELECT/STORE/EXPUNGE/COPY/MOVE/APPEND, so the client's own mail app sees nothing change and nothing gets marked read. Byte-exact literal handling, UIDVALIDITY-aware cursor (`lastUid` in the result), oversized messages reported in `skipped`, errors classified and never containing the password. 9 tests against a scripted fake server in that repo (`npm test`). Both `package.json` pins here moved to that commit.
+
+### 39.4 Poll sync (`mail-worker/src/imapPollSync.ts`, replaces `zcomPollSync.ts`)
+
+- Candidates: `inbound_source = 'imap_poll_sync'`, active, bridged to an active inbound-enabled `mail_accounts` row; ≤5 per cron tick, each ≥2 min apart (oldest attempt first). ≤20 message bodies per mailbox per pass, ≤40 MB each.
+- Login: the account's `smtp_profile` entry in `MAIL_SMTP_PROFILES_JSON` (the same one used for sending and client login; Purelymail uses one login for both). IMAP host = the entry's optional `imapHost`/`imapPort`, else `imap.purelymail.com:993` when its `host` is `smtp.purelymail.com`. The entry's `username` must equal the mailbox address, or the sync refuses (same rule as §37 client login).
+- Each message goes through the package's `processInbound()` unchanged. The cursor (`{ uidValidity, lastUid }`) lives in the latest `message_sync` provisioning-log row's details (no schema change) and only moves past a message once it's stored, recognized as a duplicate, or recorded as an inbound failure. Any other error stops that mailbox at the last good message. A UIDVALIDITY change re-reads from UID 0 and dedupe absorbs it. The first pass imports existing mail oldest-first, 20 per pass.
+- Not covered: folders other than INBOX, mail sent from the client's own mail app (Purelymail's Sent folder), deletions on Purelymail's side (a message stays in webmail).
+- `mail-worker/src/index.ts` runs it after the package's own `scheduled()`. The Z.com sync and its test were deleted (it never ran).
+
+### 39.5 Schema (needs a live migration + a clienthub edit)
+
+`email_services.provider` was `CHECK (provider IN ('zcom'))` and `email_mailboxes.inbound_source` had no IMAP value. **`docs/migrations/2026-12-09-purelymail-provider.sql`** rebuilds both tables (SQLite can't alter a CHECK) to allow `'purelymail'` (new default) and `'imap_poll_sync'` (new default), copying every row. Verified against a database built from the old schema, with foreign keys on: rows kept, `foreign_key_check` clean, children still reference the rebuilt tables, every index recreated, unknown providers still refused. `tests/emailServices/schema.fixture.sql` carries the new definitions. **This session couldn't write to clienthub** (attaching it was refused), so the same two column lines must be changed in `clienthub/d1/schema.sql`. Until then the drift guard (skipped here, no clienthub checkout) will fail when run next to clienthub.
+
+### 39.6 UI copy
+
+`FulfillMailboxModal.tsx` now describes Purelymail: the mailbox id is prefilled with the address, and the runbook says to add the login to `MAIL_SMTP_PROFILES_JSON` on **both** the worker and the Pages project (`smtp.purelymail.com:465`), plus Purelymail's DNS set (MX, SPF, three DKIM CNAMEs, DMARC CNAME, ownership TXT). The fulfill route's error copy was updated to match.
+
+### 39.7 How this was tested
+
+`npm test`: **199 pass, 1 skip** (the drift guard): 9 new IMAP-sync tests, 9 Purelymail-adapter tests (request shapes, error and outcome mapping, token/password never in results, a real provision through the engine ending active and bridged, "user exists" → needs_review with no bridge, UI/engine profile-key parity). `npx tsc -p functions/tsconfig.json --noEmit`, `npm run lint`, `npm run build`, `mail-worker` typecheck and `wrangler deploy --dry-run` (bundle only) pass. **Nothing ran against the real Purelymail API or IMAP server, and nothing was deployed.**
+
+### 39.8 Operator checklist
+
+1. Back up D1, then run `docs/migrations/2026-12-09-purelymail-provider.sql` against production **before** deploying this code (a Purelymail service insert fails on the old CHECK). Paste the two changed column lines into `clienthub/d1/schema.sql`.
+2. Create a Purelymail API token (Purelymail account → API) and set it as `PURELYMAIL_API_TOKEN` on the ClientKeeper Pages project. The mail worker doesn't need it.
+3. Per client domain: add it in Purelymail, then publish Purelymail's DNS records in Cloudflare. Existing MX/SPF for the domain must be replaced.
+4. Per mailbox: create it from ClientKeeper (or by hand in Purelymail + "Fulfill manually"), then add its login to `MAIL_SMTP_PROFILES_JSON` on **both** the mail worker and the Pages project under the key ClientKeeper shows (`{"host":"smtp.purelymail.com","port":465,"security":"tls","username":"<address>","password":"…"}`), and redeploy both.
+5. `sales@altasme.com` and `mail-worker/wrangler.toml`'s `MAIL_SMTP_HOST` still point at Z.com. That's staff mail, untouched here; move it when that mailbox itself moves.
+6. Existing `zcom` services (if any) keep working as manual records. Switch them over with the optional `UPDATE`s at the bottom of the migration file once they really live at Purelymail.
+7. Watch the first `message_sync` log rows and the first real API errors (39.2's unverified error codes).

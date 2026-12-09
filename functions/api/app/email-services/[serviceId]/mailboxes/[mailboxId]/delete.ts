@@ -19,7 +19,7 @@ export const onRequestPost: PagesFunction<EmailEnv, "serviceId" | "mailboxId", {
   if (!reason) return json(400, { error: "A reason is required to delete a mailbox." });
   const service = await loadService(env.DB, param(params.serviceId));
   if (!service) return json(404, { error: "Email service not found." });
-  const result = await deleteMailbox(env.DB, getEmailProvider(service.provider), { serviceId: service.id, mailboxId: param(params.mailboxId), reason, actor: staffActor(data.staffUser) });
+  const result = await deleteMailbox(env.DB, getEmailProvider(service.provider, env), { serviceId: service.id, mailboxId: param(params.mailboxId), reason, actor: staffActor(data.staffUser) });
   if (!result.ok) return json(result.status, { error: result.error, code: result.code });
   const { mailbox, providerError } = result.value;
   if (!providerError) return json(200, { mailbox });

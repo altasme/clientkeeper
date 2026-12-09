@@ -22,6 +22,6 @@ export const onRequestPost: PagesFunction<EmailEnv, "serviceId" | "mailboxId", {
   const service = await loadService(env.DB, param(params.serviceId));
   if (!service) return json(404, { error: "Email service not found." });
   return provisionResponse(
-    await retryMailbox(env.DB, getEmailProvider(service.provider), { serviceId: service.id, mailboxId: param(params.mailboxId), password: password.password, actor: staffActor(data.staffUser) })
+    await retryMailbox(env.DB, getEmailProvider(service.provider, env), { serviceId: service.id, mailboxId: param(params.mailboxId), password: password.password, actor: staffActor(data.staffUser) })
   );
 };

@@ -1,25 +1,34 @@
 // Provider registry: the single place that decides which adapter serves a
-// given provider name. Today every provider resolves to the honest
-// NotConfiguredProvider placeholder (see notConfigured.ts). When a real
-// Z.com adapter exists, return it here (and only when its credentials are
-// actually present in env), e.g.
-//   if (name === "zcom" && env.ZCOM_API_TOKEN) return new ZcomProvider(env);
-// Credentials must come from Pages secrets only; never from the database
-// and never from a request.
+// given provider name (CLAUDE.md §34, §39).
+//
+//   purelymail -> PurelymailProvider, only when PURELYMAIL_API_TOKEN is set
+//                 (a Pages / mail-worker secret, never the database or a
+//                 request); otherwise the honest NotConfiguredProvider.
+//   zcom       -> NotConfiguredProvider, always. Legacy name: Z.com never
+//                 had an adapter and has been replaced by Purelymail.
 
 import { NotConfiguredProvider } from "./notConfigured";
+import { PurelymailProvider } from "./purelymail";
 import type { EmailHostingProvider, ProviderName } from "./types";
 
-// Deliberately empty for now: no provider secrets exist yet. Add the real
-// adapter's secret names here when it is built.
-export type ProviderEnv = Record<string, never>;
+export interface ProviderEnv {
+  PURELYMAIL_API_TOKEN?: string;
+  // Optional override, for tests against a local stand-in only.
+  PURELYMAIL_API_BASE?: string;
+}
 
-export function getEmailProvider(name: ProviderName, _env?: ProviderEnv): EmailHostingProvider {
+// The provider a newly created email service uses.
+export const DEFAULT_PROVIDER: ProviderName = "purelymail";
+
+export function getEmailProvider(name: ProviderName, env?: ProviderEnv): EmailHostingProvider {
+  if (name === "purelymail" && env?.PURELYMAIL_API_TOKEN) {
+    return new PurelymailProvider({ apiToken: env.PURELYMAIL_API_TOKEN, apiBase: env.PURELYMAIL_API_BASE });
+  }
   return new NotConfiguredProvider(name);
 }
 
 export function isProviderName(value: unknown): value is ProviderName {
-  return value === "zcom";
+  return value === "zcom" || value === "purelymail";
 }
 
 export * from "./types";

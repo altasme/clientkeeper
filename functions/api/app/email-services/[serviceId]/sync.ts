@@ -15,5 +15,5 @@ export const onRequestPost: PagesFunction<EmailEnv, "serviceId", { staffUser: St
   if (denied) return denied;
   const service = await loadService(env.DB, param(params.serviceId));
   if (!service) return json(404, { error: "Email service not found." });
-  return engineResponse(await syncService(env.DB, getEmailProvider(service.provider), { serviceId: service.id, actor: staffActor(data.staffUser) }));
+  return engineResponse(await syncService(env.DB, getEmailProvider(service.provider, env), { serviceId: service.id, actor: staffActor(data.staffUser) }));
 };

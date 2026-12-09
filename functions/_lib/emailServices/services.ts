@@ -4,7 +4,7 @@
 import { activationChecklist, assignPlan, addDomain, getAllowance, loadService, sweepExpiredServices, sweepStaleMailboxes, type DomainRow, type EngineResult, type MailboxRow, type ServiceRow } from "./engine";
 import { auditStatement, clientActivityStatement, type Actor } from "./logs";
 import { COUNTED_MAILBOX_SQL, effectiveServiceStatus, type Allowance } from "./policy";
-import { getEmailProvider, providerDisplayName } from "./provider";
+import { DEFAULT_PROVIDER, getEmailProvider, providerDisplayName, type ProviderEnv } from "./provider";
 
 const nowIso = () => new Date().toISOString();
 
@@ -21,9 +21,9 @@ export async function createService(
     db
       .prepare(
         `INSERT INTO email_services (id, client_id, provider, provider_service_id, status, internal_notes, created_by, created_at, updated_at)
-         VALUES (?, ?, 'zcom', ?, 'pending_setup', ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, 'pending_setup', ?, ?, ?, ?)`
       )
-      .bind(id, input.clientId, input.providerServiceId, input.internalNotes, input.actor.type === "staff" ? input.actor.id : null, now, now),
+      .bind(id, input.clientId, DEFAULT_PROVIDER, input.providerServiceId, input.internalNotes, input.actor.type === "staff" ? input.actor.id : null, now, now),
     auditStatement(db, { serviceId: id, actor: input.actor, action: "service_created", after: { clientId: input.clientId }, now }),
     clientActivityStatement(db, input.clientId, "email_service_created", "Email service created", input.actor.type === "staff" ? input.actor.id : null, now),
   ]);
@@ -182,7 +182,7 @@ function serializeMailbox(m: MailboxRow, creatorNames: Map<string, string>) {
   };
 }
 
-export async function getServiceDetail(db: D1Database, serviceId: string) {
+export async function getServiceDetail(db: D1Database, serviceId: string, providerEnv?: ProviderEnv) {
   const now = nowIso();
   await sweepExpiredServices(db, serviceId, now);
   await sweepStaleMailboxes(db, serviceId, now);
@@ -216,7 +216,7 @@ export async function getServiceDetail(db: D1Database, serviceId: string) {
     for (const u of users.results) creatorNames.set(u.id, u.name);
   }
 
-  const provider = getEmailProvider(s.provider);
+  const provider = getEmailProvider(s.provider, providerEnv);
   const providerStatus = provider.status();
   let lastSyncDetails: unknown = null;
   try {

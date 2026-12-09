@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS mail_accounts (
 );
 
 -- Webmail tables the manual-fulfillment bridge (mail_account_access) and
--- the Z.com poll sync (mail-worker/src/zcomPollSync.ts, through
+-- the IMAP poll sync (mail-worker/src/imapPollSync.ts, through
 -- @altasme/webmail-kit's processInbound) write. Copied verbatim.
 
 -- Explicit per-staff mailbox access. can_send = 0 is read-only access
@@ -435,7 +435,7 @@ INSERT OR IGNORE INTO email_plans (id, name, price_php, billing_interval, includ
 CREATE TABLE IF NOT EXISTS email_services (
   id TEXT PRIMARY KEY,
   client_id TEXT NOT NULL REFERENCES clients(id),
-  provider TEXT NOT NULL DEFAULT 'zcom' CHECK (provider IN ('zcom')),
+  provider TEXT NOT NULL DEFAULT 'purelymail' CHECK (provider IN ('zcom', 'purelymail')),
   provider_service_id TEXT,
   plan_id TEXT REFERENCES email_plans(id),
   plan_name_snapshot TEXT,
@@ -549,7 +549,7 @@ CREATE TABLE IF NOT EXISTS email_mailboxes (
   address TEXT NOT NULL,                     -- local_part@domain, lowercased
   is_primary INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL CHECK (status IN ('reserved', 'provisioning', 'active', 'failed', 'needs_review', 'deleting', 'deleted', 'discarded')),
-  inbound_source TEXT NOT NULL DEFAULT 'zcom_poll_sync' CHECK (inbound_source IN ('cloudflare_email_routing', 'zcom_poll_sync')),
+  inbound_source TEXT NOT NULL DEFAULT 'imap_poll_sync' CHECK (inbound_source IN ('cloudflare_email_routing', 'zcom_poll_sync', 'imap_poll_sync')),
   provider_service_id TEXT,
   provider_mailbox_id TEXT,
   mail_account_id TEXT REFERENCES mail_accounts(id),

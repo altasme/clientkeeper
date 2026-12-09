@@ -2,10 +2,9 @@
 //  NOT A WORKING INTEGRATION.  THIS ADAPTER NEVER TALKS TO ANY PROVIDER.
 // ============================================================================
 //
-// Placeholder for the Z.com adapter. No Z.com API documentation or
-// credentials exist yet (CLAUDE.md §34), so nothing about Z.com's real
-// endpoints, auth scheme, payloads or capabilities is known, and none of it
-// is guessed here.
+// Stands in for a provider with no usable adapter: Purelymail when
+// PURELYMAIL_API_TOKEN is not set, and the legacy name "zcom" always
+// (Z.com never had an adapter and was replaced by Purelymail, §39).
 //
 // Every operation returns a `not_configured` failure with
 // outcome 'not_performed' (we provably did nothing, so the engine releases
@@ -13,15 +12,13 @@
 // fabricates an id, and never pretends a mailbox exists. A mailbox can only
 // become 'active' once a real adapter replaces this one.
 //
-// To add the real integration: write provider/zcom.ts implementing
-// EmailHostingProvider against the real documentation, and return it from
-// getEmailProvider() in provider/index.ts when its credentials are present.
-// Nothing outside provider/ needs to change.
+// Real adapters are returned from getEmailProvider() in provider/index.ts
+// when their credentials are present. Nothing outside provider/ changes.
 
 import type { EmailHostingProvider, ProviderError, ProviderName, ProviderResult, ProviderStatus } from "./types";
 
 export const PROVIDER_NOT_CONFIGURED_MESSAGE =
-  "Email provider not configured: the Z.com integration has not been built yet (no API credentials or documentation). Nothing was sent to any provider.";
+  "Email provider not configured: set the PURELYMAIL_API_TOKEN secret to connect Purelymail (Z.com services have no integration). Nothing was sent to any provider.";
 
 export class NotConfiguredProvider implements EmailHostingProvider {
   // Lets anything that holds a provider check, without guessing from
@@ -85,6 +82,8 @@ export class NotConfiguredProvider implements EmailHostingProvider {
 export function providerDisplayName(name: ProviderName): string {
   switch (name) {
     case "zcom":
-      return "Z.com";
+      return "Z.com (legacy)";
+    case "purelymail":
+      return "Purelymail";
   }
 }

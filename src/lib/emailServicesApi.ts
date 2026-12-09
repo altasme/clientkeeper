@@ -203,7 +203,7 @@ export const fulfillEmailMailbox = (
 ) => apiFetch<{ mailbox: EmailMailbox; mailAccountId: string | null; smtpProfile: string | null }>(mb(id, mailboxId, "fulfill"), post(body));
 export const declineEmailMailboxRequest = (id: string, mailboxId: string, reason: string) => apiFetch<{ mailbox: EmailMailbox }>(mb(id, mailboxId, "decline"), post({ reason }));
 
-// A client's request waiting for staff to create it by hand in Z.com.
+// A client's request waiting for staff to create it by hand in the host's dashboard (Purelymail).
 export const isClientRequest = (m: Pick<EmailMailbox, "status" | "createdByType">) => m.status === "reserved" && m.createdByType === "client";
 export const MANUALLY_FULFILLABLE: MailboxStatus[] = ["reserved", "needs_review", "failed"];
 
