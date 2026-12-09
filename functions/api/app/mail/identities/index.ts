@@ -3,9 +3,10 @@
 // POST /api/app/mail/identities        -> create an identity (owner/admin)
 //
 // No credential is ever returned: SMTP status is a configured/not_configured
-// flag computed server-side from env (config.ts smtpStatus()).
+// flag computed server-side: a stored login (§40) or an env profile.
 
-import { isValidEmail, normalizeEmail, isMailAdmin, loadSignatures, serializeSignature, smtpStatus, logMailEvent, asString, errorResponse, jsonResponse, nowIso, readJsonBody } from "@altasme/webmail-kit";
+import { isValidEmail, normalizeEmail, isMailAdmin, loadSignatures, serializeSignature, logMailEvent, asString, errorResponse, jsonResponse, nowIso, readJsonBody } from "@altasme/webmail-kit";
+import { accountSmtpStatus } from "@altasme/webmail-kit/credentials";
 import { mailHandler } from "../../../../_lib/mailHandler";
 
 interface AccountRow {
@@ -44,6 +45,8 @@ export const onRequestGet = mailHandler(async ({ ctx, db, user, access }) => {
     : { results: [] as { account_id: string; n: number }[] };
   const countMap = new Map(accessCounts.results.map((r) => [r.account_id, r.n]));
 
+  const smtpStates = new Map(await Promise.all(visible.map(async (r) => [r.id, await accountSmtpStatus(ctx.env, r)] as const)));
+
   return jsonResponse(200, {
     isAdmin: isMailAdmin(user),
     identities: visible.map((r) => ({
@@ -58,7 +61,7 @@ export const onRequestGet = mailHandler(async ({ ctx, db, user, access }) => {
       sortOrder: r.sort_order,
       canAccess: access.has(r.id),
       canSend: access.get(r.id)?.canSend ?? false,
-      smtpStatus: smtpStatus(ctx.env, r.smtp_profile),
+      smtpStatus: smtpStates.get(r.id) ?? "not_configured",
       lastInboundAt: lastMap.get(r.id) ?? null,
       accessCount: all ? countMap.get(r.id) ?? 0 : undefined,
       signatures: signatures.filter((s) => s.account_id === r.id).map(serializeSignature),

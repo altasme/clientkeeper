@@ -40,7 +40,7 @@ import type { MailEnv } from "@altasme/webmail-kit/config";
 import { findEligibleAccountById, ownMailboxAccess, type ClientMailAccount } from "./account";
 import { clearMailClientSessionCookie, verifyMailClientSessionCookie } from "./session";
 
-export type MailClientEnv = MailEnv & { SESSION_SECRET?: string };
+export type MailClientEnv = MailEnv & { SESSION_SECRET?: string; MAIL_CREDENTIALS_KEY?: string };
 
 // Structurally satisfies the package's MailUser ({ id, role }). `id` is a
 // namespaced string that can never equal a users.id (WorkOS ids look like

@@ -3,10 +3,12 @@
 // here: Purelymail's id for it (the full address, prefilled) plus the SMTP
 // profile key the mail worker will use for it, for sending and for the
 // IMAP inbound sync. There is deliberately no password field: the mailbox
-// password lives in Purelymail, and the login goes into the
-// MAIL_SMTP_PROFILES_JSON secret, never into ClientKeeper.
-// (With PURELYMAIL_API_TOKEN set, staff can instead create the mailbox
-// straight from ClientKeeper; this dialog is for the manual path.)
+// password lives in Purelymail. When the service has a hosting account
+// (§40), ClientKeeper creates and stores the webmail login itself (an app
+// password) after fulfilling; without one, the login goes into the
+// MAIL_SMTP_PROFILES_JSON secret by hand. With a hosting account staff
+// would normally create the mailbox from ClientKeeper instead; this dialog
+// is for mailboxes made in Purelymail's dashboard.)
 
 import { useEffect, useState, type FormEvent } from "react";
 import Modal from "../Modal";
@@ -18,12 +20,14 @@ const primaryBtn = "rounded-full bg-brand-blue px-4 py-2 text-sm font-semibold t
 export default function FulfillMailboxModal({
   serviceId,
   serviceProviderId,
+  hostingAccountName,
   mailbox,
   onClose,
   onDone,
 }: {
   serviceId: string;
   serviceProviderId: string | null;
+  hostingAccountName: string | null;
   mailbox: EmailMailbox | null;
   onClose: () => void;
   onDone: (message: string) => void;
@@ -68,9 +72,13 @@ export default function FulfillMailboxModal({
         createBridgeAccount: createBridge,
       });
       onDone(
-        r.smtpProfile
-          ? `${mailbox.address} is active and linked to webmail. SMTP profile key: "${r.smtpProfile}".`
-          : `${mailbox.address} is active.`
+        r.login
+          ? "error" in r.login
+            ? `${mailbox.address} is active and linked to webmail, but its login wasn't created: ${r.login.error} Use "Create login" on the mailbox to try again.`
+            : `${mailbox.address} is active and linked to webmail, with its login stored.`
+          : r.smtpProfile
+            ? `${mailbox.address} is active and linked to webmail. SMTP profile key: "${r.smtpProfile}".`
+            : `${mailbox.address} is active.`
       );
       onClose();
     } catch (err) {
@@ -118,11 +126,17 @@ export default function FulfillMailboxModal({
             </li>
             <li>Set its password there. Never type it into ClientKeeper.</li>
             <li>The mailbox id above is prefilled with the address, which is what Purelymail uses. Click Fulfill.</li>
-            {createBridge && (
+            {createBridge && hostingAccountName && (
+              <li>
+                ClientKeeper then creates this mailbox's webmail login itself (a Purelymail app password under <span className="font-semibold">{hostingAccountName}</span>) and stores it encrypted. It is used to send and for
+                the IMAP inbox sync. Nothing to add to any secret.
+              </li>
+            )}
+            {createBridge && !hostingAccountName && (
               <li>
                 Give Claude the password for {mailbox.address} (as a file, never in chat) and this exact profile key: <span className="font-mono">"{key}"</span>. It goes into the{" "}
                 <span className="font-mono">MAIL_SMTP_PROFILES_JSON</span> secret on both the mail worker and the Pages project as{" "}
-                <span className="font-mono">smtp.purelymail.com</span>:465, username {mailbox.address}, then both are redeployed. The same login is used to send, for client login, and for the IMAP inbox sync. Until then, sending fails with "not configured" and no mail syncs.
+                <span className="font-mono">smtp.purelymail.com</span>:465, username {mailbox.address}, then both are redeployed. The same login is used to send, for client login, and for the IMAP inbox sync. Until then, sending fails with "not configured" and no mail syncs. (Choosing a hosting account for this service avoids this step.)
               </li>
             )}
             <li>

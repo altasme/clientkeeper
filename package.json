@@ -11,7 +11,7 @@
     "test": "tsx --test tests/mail/*.test.ts tests/emailServices/*.test.ts tests/mailClient/*.test.ts tests/mailConnect/*.test.ts"
   },
   "dependencies": {
-    "@altasme/webmail-kit": "github:altasme/webmail#150ad0998f9fc6cb865f5f287642c66e4ad2b043",
+    "@altasme/webmail-kit": "github:altasme/webmail#1c717071c63a7bbf232865561be87358f058aff1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.18.2"

@@ -29,11 +29,14 @@ function scripted(responder: (name: string, body: Record<string, unknown>) => { 
   return { calls, provider: new PurelymailProvider({ apiToken: "tok_secret", fetch }) };
 }
 
-test("registry: Purelymail only with a token; zcom is always the placeholder", () => {
+test("registry: Purelymail only with a hosting account's token; zcom is always the placeholder", () => {
   assert.ok(getEmailProvider("purelymail") instanceof NotConfiguredProvider);
-  assert.ok(getEmailProvider("purelymail", {}) instanceof NotConfiguredProvider);
-  assert.ok(getEmailProvider("purelymail", { PURELYMAIL_API_TOKEN: "t" }) instanceof PurelymailProvider);
-  assert.ok(getEmailProvider("zcom", { PURELYMAIL_API_TOKEN: "t" }) instanceof NotConfiguredProvider);
+  assert.ok(getEmailProvider("purelymail", null) instanceof NotConfiguredProvider);
+  assert.ok(getEmailProvider("purelymail", { apiToken: "" }) instanceof NotConfiguredProvider);
+  assert.ok(getEmailProvider("purelymail", { apiToken: "t", accountName: "Main" }) instanceof PurelymailProvider);
+  assert.ok(getEmailProvider("zcom", { apiToken: "t" }) instanceof NotConfiguredProvider);
+  const custom = getEmailProvider("purelymail", null, "Choose a hosting account first.");
+  assert.equal(custom.status().message, "Choose a hosting account first.");
 });
 
 test("createMailbox: POST /api/v0/createUser with the token header, local part + domain, no welcome mail", async () => {
@@ -145,4 +148,30 @@ test("UI and engine agree on the default SMTP profile key", async () => {
   for (const [svc, addr] of [["3f2a9c1e-aaaa-bbbb", "sales@acme.ph"], ["X-Y_z", "first.last+tag@b.ph"]] as const) {
     assert.equal(ui.defaultSmtpProfileKey(svc, addr), defaultSmtpProfileKey(svc, addr));
   }
+});
+
+test("mailbox login: createAppPassword for the full address; the password comes back only in the result", async () => {
+  const { calls, provider } = scripted(() => ({ json: { result: { appPassword: "generated-app-pw" } } }));
+  const r = await provider.createMailboxLogin({ providerServiceId: null, address: "Sales@Acme.ph", providerMailboxId: "sales@acme.ph", label: "ClientKeeper webmail" });
+  assert.ok(r.ok);
+  assert.deepEqual(r.value, { username: "sales@acme.ph", password: "generated-app-pw", smtp: { host: "smtp.purelymail.com", port: 465, security: "tls" }, imap: { host: "imap.purelymail.com", port: 993 } });
+  assert.equal(calls[0]!.url, "https://purelymail.com/api/v0/createAppPassword");
+  assert.deepEqual(calls[0]!.body, { userHandle: "sales@acme.ph", name: "ClientKeeper webmail" });
+
+  const empty = scripted(() => ({ json: { result: {} } }));
+  const r2 = await empty.provider.createMailboxLogin({ providerServiceId: null, address: "sales@acme.ph", providerMailboxId: null, label: "x" });
+  assert.ok(!r2.ok && r2.error.outcome === "unknown");
+});
+
+test("mailbox login: revoke is deleteAppPassword; checkAccount is checkAccountCredit", async () => {
+  const { calls, provider } = scripted((name) => ({ json: { result: name === "checkAccountCredit" ? { credit: "12.50" } : {} } }));
+  const revoke = await provider.revokeMailboxLogin({ providerServiceId: null, address: "sales@acme.ph", providerMailboxId: null, password: "old-pw" });
+  assert.ok(revoke.ok);
+  assert.deepEqual(calls[0]!.body, { userName: "sales@acme.ph", appPassword: "old-pw" });
+  const check = await provider.checkAccount();
+  assert.ok(check.ok);
+  assert.equal(calls[1]!.url, "https://purelymail.com/api/v0/checkAccountCredit");
+  const bad = scripted(() => ({ status: 401, json: { type: "error", code: "invalidToken", message: "Invalid token" } }));
+  const r = await bad.provider.checkAccount();
+  assert.ok(!r.ok && r.error.code === "auth_failed");
 });

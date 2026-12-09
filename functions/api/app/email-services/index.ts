@@ -40,6 +40,7 @@ export const onRequestPost: PagesFunction<EmailEnv, string, { staffUser: StaffUs
       domain,
       internalNotes: cleanText(body.internalNotes, 4000),
       providerServiceId: cleanText(body.providerServiceId, 200),
+      providerAccountId: typeof body.providerAccountId === "string" && body.providerAccountId ? body.providerAccountId : null,
       actor: staffActor(data.staffUser),
     }),
     201

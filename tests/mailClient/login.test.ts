@@ -6,6 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { accountCredentialStatement, generateCredentialsKey } from "@altasme/webmail-kit/credentials";
 import { smtpVerifyLogin, type SmtpConfig } from "@altasme/webmail-kit/smtp";
 import { handleMailClientLogin, LOGIN_FAILED_EVENT, MAX_FAILURES_PER_EMAIL, MAX_FAILURES_PER_IP, type SmtpLoginVerifier } from "../../functions/_lib/mailClient/login";
 import { verifyMailClientSessionCookie } from "../../functions/_lib/mailClient/session";
@@ -113,6 +114,21 @@ test("no SMTP profile configured in this environment -> refused (this is what ha
   const r = await login({ ...env, MAIL_SMTP_PROFILES_JSON: undefined }, A.email, A.password, verify);
   assert.equal(r.status, 401);
   assert.equal(calls.length, 0);
+});
+
+test("a mailbox with a stored login (§40) is checked against that login's server with the CLIENT's password; the stored app password is not accepted", async () => {
+  const { env } = seedMail();
+  const key = generateCredentialsKey();
+  const credEnv = { ...env, MAIL_CREDENTIALS_KEY: key, MAIL_SMTP_PROFILES_JSON: undefined };
+  await (
+    await accountCredentialStatement(credEnv, { accountId: A.id, username: A.email, password: "stored-app-pw", smtpHost: "smtp.acme.test", smtpPort: 465, smtpSecurity: "tls", imapHost: null, imapPort: null, issuedBy: null, externalRef: null })
+  ).run();
+  const { verify, calls } = recordingVerifier();
+  const ok = await login(credEnv, A.email, A.password, verify);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(calls, [{ host: "smtp.acme.test", username: A.email }]);
+  const appPw = await login(credEnv, A.email, "stored-app-pw", verify);
+  assert.equal(appPw.status, 401);
 });
 
 test(`lockout: ${MAX_FAILURES_PER_EMAIL} failures per address lock it (even the right password), unknown addresses identically`, async () => {

@@ -166,6 +166,16 @@ export interface MessageRef extends ProviderServiceRef {
   providerMessageId: string;
 }
 
+// A login for one mailbox, issued by the provider for ClientKeeper's own
+// use (Purelymail: an app password), so the mailbox's real password is
+// never needed. Stored encrypted (webmail-kit mail_account_credentials).
+export interface ProviderMailboxLogin {
+  username: string;
+  password: string;
+  smtp: { host: string; port: number; security: "tls" | "starttls" };
+  imap: { host: string; port: number } | null;
+}
+
 export interface EmailHostingProvider {
   readonly name: ProviderName;
   status(): ProviderStatus;
@@ -182,4 +192,10 @@ export interface EmailHostingProvider {
   listMessages(ref: MessageListRef): Promise<ProviderResult<ProviderMessageSummary[]>>;
   getMessageDetails(ref: MessageRef): Promise<ProviderResult<ProviderMessageDetails>>;
   getAttachment(ref: MessageRef & { attachmentId: string }): Promise<ProviderResult<{ filename: string; contentType: string; data: ArrayBuffer }>>;
+  // Account level: does the configured credential work? Read-only.
+  checkAccount(): Promise<ProviderResult<{ detail: string }>>;
+  // Issue a new login for one mailbox (label: shown in the provider's UI).
+  createMailboxLogin(ref: MailboxRef & { label: string }): Promise<ProviderResult<ProviderMailboxLogin>>;
+  // Revoke a login createMailboxLogin issued earlier.
+  revokeMailboxLogin(ref: MailboxRef & { password: string }): Promise<ProviderResult<{ revoked: true }>>;
 }

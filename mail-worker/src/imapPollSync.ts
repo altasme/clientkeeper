@@ -38,6 +38,7 @@
 // client sends from their own mail app (Purelymail's Sent folder), and
 // deletions on Purelymail's side (a message stays in webmail).
 
+import { loadAccountCredential } from "@altasme/webmail-kit/credentials";
 import type { ImapConfig, ImapError, ImapFetchOptions, ImapFetchResult } from "@altasme/webmail-kit/imap";
 import { processInbound, InboundProcessingError, type WorkerEnv } from "@altasme/webmail-kit/worker/inbound";
 import { provisioningLogStatement, type Actor } from "../../functions/_lib/emailServices/logs";
@@ -59,6 +60,7 @@ export type ImapFetcher = (config: ImapConfig, opts: ImapFetchOptions) => Promis
 
 export interface ImapPollEnv extends WorkerEnv {
   MAIL_SMTP_PROFILES_JSON?: string;
+  MAIL_CREDENTIALS_KEY?: string;
 }
 
 const SYSTEM: Actor = { type: "system", id: null };
@@ -193,7 +195,19 @@ async function syncMailbox(env: ImapPollEnv, fetchNew: ImapFetcher, c: Candidate
     ok: false,
   };
 
-  const resolved = resolveImapConfig(env.MAIL_SMTP_PROFILES_JSON, c.smtp_profile, c.account_address);
+  // The mailbox's stored login (§40) first; the env profile is the fallback
+  // for mailboxes set up by hand before stored logins existed.
+  let resolved: { config: ImapConfig } | { error: ProviderError };
+  try {
+    const stored = await loadAccountCredential({ DB: db, MAIL_CREDENTIALS_KEY: env.MAIL_CREDENTIALS_KEY }, c.account_id, c.account_address);
+    resolved = stored?.imap
+      ? { config: stored.imap }
+      : stored
+        ? { error: fail("not_configured", "This mailbox's stored login has no IMAP server.", false) }
+        : resolveImapConfig(env.MAIL_SMTP_PROFILES_JSON, c.smtp_profile, c.account_address);
+  } catch {
+    resolved = { error: fail("not_configured", "This mailbox's stored login can't be decrypted (check MAIL_CREDENTIALS_KEY on the mail worker).", false) };
+  }
   if ("error" in resolved) return { summary, error: resolved.error, durationMs: 0 };
 
   let result: ImapFetchResult;

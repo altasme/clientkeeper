@@ -4,7 +4,7 @@
 // CLAUDE.md §34.
 
 import type { StaffUser } from "../../../_lib/roles";
-import { getServiceDetail, updateServiceFields } from "../../../_lib/emailServices/services";
+import { getServiceDetail, setServiceProviderAccount, updateServiceFields } from "../../../_lib/emailServices/services";
 import { engineResponse, json, param, readBody, requireEmailAdmin, staffActor, type EmailEnv } from "../../../_lib/emailServices/http";
 import { cleanText, normalizeDateInput } from "../../../_lib/emailServices/validation";
 
@@ -20,6 +20,12 @@ export const onRequestPatch: PagesFunction<EmailEnv, "serviceId", { staffUser: S
   if (denied) return denied;
   const body = await readBody(request);
   if (!body) return json(400, { error: "Invalid request body" });
+
+  // Hosting account (§40) is its own write: other fields aren't touched with it.
+  if (body.providerAccountId !== undefined) {
+    const id = typeof body.providerAccountId === "string" && body.providerAccountId ? body.providerAccountId : null;
+    return engineResponse(await setServiceProviderAccount(env.DB, { serviceId: param(params.serviceId), providerAccountId: id, actor: staffActor(data.staffUser) }));
+  }
 
   let expiresAt: string | null | undefined;
   if (body.expiresAt !== undefined) {

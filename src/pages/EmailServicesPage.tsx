@@ -11,11 +11,13 @@ import {
   fetchEmailPlans,
   fetchEmailServices,
   fetchFailedOperations,
+  fetchProviderAccounts,
   formatDate,
   formatDateTime,
   type EmailPlan,
   type EmailServiceListItem,
   type FailedOperation,
+  type ProviderAccount,
   type ServiceStatus,
 } from "../lib/emailServicesApi";
 
@@ -51,6 +53,9 @@ export default function EmailServicesPage() {
         <div className="flex flex-wrap gap-2">
           <Link to="/email-services/plans" className="rounded-full border border-ink/15 bg-white px-4 py-2 text-sm font-semibold text-ink/70 transition hover:bg-paper-alt">
             Plans
+          </Link>
+          <Link to="/email-services/accounts" className="rounded-full border border-ink/15 bg-white px-4 py-2 text-sm font-semibold text-ink/70 transition hover:bg-paper-alt">
+            Hosting Accounts
           </Link>
           <Link to="/email-services/integrations" className="rounded-full border border-ink/15 bg-white px-4 py-2 text-sm font-semibold text-ink/70 transition hover:bg-paper-alt">
             Mail Integrations
@@ -199,6 +204,8 @@ function CreateServiceModal({ open, onClose }: { open: boolean; onClose: () => v
   const [clientId, setClientId] = useState("");
   const [plans, setPlans] = useState<EmailPlan[]>([]);
   const [planId, setPlanId] = useState("");
+  const [accounts, setAccounts] = useState<ProviderAccount[]>([]);
+  const [accountId, setAccountId] = useState("");
   const [domain, setDomain] = useState("");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -207,6 +214,14 @@ function CreateServiceModal({ open, onClose }: { open: boolean; onClose: () => v
   useEffect(() => {
     if (!open) return;
     fetchEmailPlans().then(setPlans).catch(() => setPlans([]));
+    fetchProviderAccounts()
+      .then((r) => {
+        const active = r.accounts.filter((a) => a.status === "active");
+        setAccounts(active);
+        // One account: pick it. Several: staff choose.
+        setAccountId((prev) => prev || (active.length === 1 ? active[0]!.id : ""));
+      })
+      .catch(() => setAccounts([]));
   }, [open]);
 
   useEffect(() => {
@@ -228,7 +243,7 @@ function CreateServiceModal({ open, onClose }: { open: boolean; onClose: () => v
     setSubmitting(true);
     setError(null);
     try {
-      const res = await createEmailService({ clientId, planId: planId || undefined, domain: domain.trim() || undefined, internalNotes: notes.trim() || undefined });
+      const res = await createEmailService({ clientId, planId: planId || undefined, providerAccountId: accountId || undefined, domain: domain.trim() || undefined, internalNotes: notes.trim() || undefined });
       navigate(`/email-services/${res.serviceId}${res.warnings.length ? `?warn=${encodeURIComponent(res.warnings.join(" "))}` : ""}`);
     } catch (err) {
       setError((err as Error).message);
@@ -265,6 +280,28 @@ function CreateServiceModal({ open, onClose }: { open: boolean; onClose: () => v
               </option>
             ))}
           </select>
+        </div>
+        <div>
+          <label className="text-xs font-semibold text-ink/60" htmlFor="es-account">
+            Hosting account
+          </label>
+          <select id="es-account" value={accountId} onChange={(e) => setAccountId(e.target.value)} className={`${inputClass} mt-1`}>
+            <option value="">Choose later</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+          {accounts.length === 0 && (
+            <p className="mt-1 text-xs text-ink/50">
+              No hosting accounts yet.{" "}
+              <Link to="/email-services/accounts" className="font-semibold text-brand-blue hover:underline">
+                Add one
+              </Link>{" "}
+              to create mailboxes from ClientKeeper.
+            </p>
+          )}
         </div>
         <div>
           <label className="text-xs font-semibold text-ink/60" htmlFor="es-domain">

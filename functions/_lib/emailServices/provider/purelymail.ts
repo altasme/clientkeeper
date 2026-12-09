@@ -9,8 +9,10 @@
 // methods return `not_supported`: mail for a Purelymail mailbox is pulled
 // over IMAP by mail-worker/src/imapPollSync.ts instead.
 //
-// Purelymail has one account-wide pool, not per-client "services": there
-// is no service id. providerServiceId is always null here, and a
+// Altaventures may run several Purelymail accounts (§40); one instance of
+// this adapter speaks for exactly one, with that account's token. Within an
+// account there is one pool, not per-client "services": there is no
+// service id. providerServiceId is always null here, and a
 // mailbox's providerMailboxId is its full address (Purelymail's own user
 // name: deleteUser/getUser/modifyUser all take "user@domain").
 //
@@ -34,6 +36,7 @@ import type {
   ProviderError,
   ProviderErrorCode,
   ProviderMailbox,
+  ProviderMailboxLogin,
   ProviderResult,
   ProviderServiceDetails,
   ProviderServiceRef,
@@ -42,11 +45,14 @@ import type {
 } from "./types";
 
 export const PURELYMAIL_DEFAULT_API_BASE = "https://purelymail.com";
+export const PURELYMAIL_SMTP_HOST = "smtp.purelymail.com";
+export const PURELYMAIL_IMAP_HOST = "imap.purelymail.com";
 
 type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface PurelymailOptions {
   apiToken: string;
+  accountName?: string;
   apiBase?: string;
   fetch?: Fetch;
 }
@@ -78,7 +84,7 @@ export class PurelymailProvider implements EmailHostingProvider {
   }
 
   status(): ProviderStatus {
-    return { configured: true, displayName: "Purelymail", message: "Connected to Purelymail's API. Mail for these mailboxes is read over IMAP by the mail worker." };
+    return { configured: true, displayName: "Purelymail", message: `Connected through hosting account "${this.opts.accountName ?? "Purelymail"}". Mail is read over IMAP by the mail worker.` };
   }
 
   // One API call. `mutating` decides what an ambiguous failure means.
@@ -205,6 +211,31 @@ export class PurelymailProvider implements EmailHostingProvider {
     const r = await this.call<{ users: string[] }>("listUser", {}, false);
     if (!r.ok) return r;
     return { ok: true, value: { storageUsedMb: null, mailboxCount: (r.value.users ?? []).length } };
+  }
+
+  async checkAccount(): Promise<ProviderResult<{ detail: string }>> {
+    const r = await this.call<{ credit: string }>("checkAccountCredit", {}, false);
+    if (!r.ok) return r;
+    return { ok: true, value: { detail: `Account credit: ${String(r.value.credit ?? "unknown").slice(0, 40)}` } };
+  }
+
+  // An app password: works for SMTP and IMAP, revocable on its own, and
+  // leaves the mailbox's real password (the client's) untouched.
+  async createMailboxLogin(ref: MailboxRef & { label: string }): Promise<ProviderResult<ProviderMailboxLogin>> {
+    const userName = this.userName(ref);
+    const r = await this.call<{ appPassword: string }>("createAppPassword", { userHandle: userName, name: ref.label.slice(0, 100) }, true);
+    if (!r.ok) return r;
+    if (typeof r.value.appPassword !== "string" || !r.value.appPassword) return err("provider_error", "Purelymail createAppPassword returned no password.", "unknown", false);
+    return {
+      ok: true,
+      value: { username: userName, password: r.value.appPassword, smtp: { host: PURELYMAIL_SMTP_HOST, port: 465, security: "tls" }, imap: { host: PURELYMAIL_IMAP_HOST, port: 993 } },
+    };
+  }
+
+  async revokeMailboxLogin(ref: MailboxRef & { password: string }): Promise<ProviderResult<{ revoked: true }>> {
+    const r = await this.call<unknown>("deleteAppPassword", { userName: this.userName(ref), appPassword: ref.password }, true);
+    if (!r.ok) return r;
+    return { ok: true, value: { revoked: true } };
   }
 
   private noMessageApi<T>(): Promise<ProviderResult<T>> {

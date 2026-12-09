@@ -57,6 +57,7 @@ export interface EmailMailbox {
   deletedAt: string | null;
   lastSyncedAt: string | null;
   createdAt: string;
+  loginStoredAt?: string | null; // when ClientKeeper last stored this mailbox's webmail login (§40)
 }
 
 export interface Discrepancy {
@@ -96,6 +97,7 @@ export interface EmailServiceDetail {
   provider: {
     name: string;
     displayName: string;
+    account: { id: string; name: string; status: "active" | "disabled"; tokenHint: string } | null;
     configured: boolean;
     message: string;
     providerServiceId: string | null;
@@ -176,11 +178,12 @@ export const fetchEmailServices = (filters: { status?: string; q?: string } = {}
   return apiFetch<{ services: EmailServiceListItem[] }>(`/api/app/email-services${qs ? `?${qs}` : ""}`).then((r) => r.services);
 };
 export const fetchFailedOperations = () => apiFetch<{ operations: FailedOperation[] }>(`/api/app/email-services/operations`).then((r) => r.operations);
-export const createEmailService = (body: { clientId: string; planId?: string; domain?: string; internalNotes?: string }) =>
+export const createEmailService = (body: { clientId: string; planId?: string; domain?: string; internalNotes?: string; providerAccountId?: string }) =>
   apiFetch<{ serviceId: string; warnings: string[] }>(`/api/app/email-services`, post(body));
 export const fetchEmailService = (id: string) => apiFetch<EmailServiceDetail>(svc(id));
 export const updateEmailService = (id: string, body: { internalNotes?: string; providerServiceId?: string; expiresAt?: string | null; reason?: string }) =>
   apiFetch<unknown>(svc(id), { method: "PATCH", body: JSON.stringify(body) });
+export const setServiceProviderAccount = (id: string, providerAccountId: string | null) => apiFetch<unknown>(svc(id), { method: "PATCH", body: JSON.stringify({ providerAccountId }) });
 export const assignEmailPlan = (id: string, planId: string, reason?: string) => apiFetch<unknown>(`${svc(id)}/plan`, post({ planId, reason }));
 export const addEmailDomain = (id: string, domain: string, isPrimary: boolean) => apiFetch<unknown>(`${svc(id)}/domains`, post({ domain, isPrimary }));
 export const removeEmailDomain = (id: string, domainId: string, reason?: string) =>
@@ -188,7 +191,7 @@ export const removeEmailDomain = (id: string, domainId: string, reason?: string)
 export const adjustEmailEntitlement = (id: string, kind: "addon" | "override", quantity: number, reason?: string) =>
   apiFetch<{ allowance: Allowance }>(`${svc(id)}/entitlements`, post({ kind, quantity, reason }));
 export const provisionEmailMailbox = (id: string, body: { domainId: string; localPart: string; password: string; isPrimary: boolean; idempotencyKey: string }) =>
-  apiFetch<{ mailbox: EmailMailbox }>(`${svc(id)}/mailboxes`, post(body));
+  apiFetch<{ mailbox: EmailMailbox; login?: { storedAt: string } | { error: string } }>(`${svc(id)}/mailboxes`, post(body));
 const mb = (id: string, mailboxId: string, action: string) => `${svc(id)}/mailboxes/${encodeURIComponent(mailboxId)}/${action}`;
 export const retryEmailMailbox = (id: string, mailboxId: string, password: string) => apiFetch<{ mailbox: EmailMailbox }>(mb(id, mailboxId, "retry"), post({ password }));
 export const deleteEmailMailbox = (id: string, mailboxId: string, reason: string) => apiFetch<{ mailbox: EmailMailbox }>(mb(id, mailboxId, "delete"), post({ reason }));
@@ -200,7 +203,9 @@ export const fulfillEmailMailbox = (
   id: string,
   mailboxId: string,
   body: { providerMailboxId: string; providerServiceId?: string; smtpProfileKey?: string; createBridgeAccount: boolean; bridgeDisplayName?: string }
-) => apiFetch<{ mailbox: EmailMailbox; mailAccountId: string | null; smtpProfile: string | null }>(mb(id, mailboxId, "fulfill"), post(body));
+) => apiFetch<{ mailbox: EmailMailbox; mailAccountId: string | null; smtpProfile: string | null; login?: { storedAt: string } | { error: string } }>(mb(id, mailboxId, "fulfill"), post(body));
+export const createMailboxLogin = (id: string, mailboxId: string, rotate: boolean) =>
+  apiFetch<{ mailboxId: string; storedAt: string; rotated: boolean; oldLoginRevoked: boolean | null }>(mb(id, mailboxId, "login"), post({ rotate }));
 export const declineEmailMailboxRequest = (id: string, mailboxId: string, reason: string) => apiFetch<{ mailbox: EmailMailbox }>(mb(id, mailboxId, "decline"), post({ reason }));
 
 // A client's request waiting for staff to create it by hand in the host's dashboard (Purelymail).
@@ -290,3 +295,24 @@ export const formatPhp = (n: number | null | undefined) => (n === null || n === 
 export const formatStorage = (mb: number | null | undefined) => (mb === null || mb === undefined ? "—" : mb % 1024 === 0 ? `${mb / 1024} GB` : `${(mb / 1024).toFixed(1)} GB`);
 export const formatDate = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "—");
 export const formatDateTime = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString() : "—");
+
+// Hosting accounts (CLAUDE.md §40). Tokens are write-only: only a hint comes back.
+export interface ProviderAccount {
+  id: string;
+  provider: "purelymail";
+  name: string;
+  tokenHint: string;
+  status: "active" | "disabled";
+  lastCheckedAt: string | null;
+  lastCheckError: string | null;
+  serviceCount: number;
+  liveMailboxCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+const acct = (id: string) => `/api/app/email-provider-accounts/${encodeURIComponent(id)}`;
+export const fetchProviderAccounts = () => apiFetch<{ accounts: ProviderAccount[]; credentialsKeySet: boolean }>(`/api/app/email-provider-accounts`);
+export const createProviderAccount = (body: { name: string; apiToken: string }) => apiFetch<{ account: ProviderAccount; check: string }>(`/api/app/email-provider-accounts`, post(body));
+export const updateProviderAccount = (id: string, body: { name?: string; apiToken?: string; status?: "active" | "disabled" }) =>
+  apiFetch<{ account: ProviderAccount }>(acct(id), { method: "PATCH", body: JSON.stringify(body) });
+export const checkProviderAccount = (id: string) => apiFetch<{ ok: boolean; detail: string }>(`${acct(id)}/check`, post({}));

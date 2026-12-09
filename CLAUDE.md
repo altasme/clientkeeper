@@ -1520,3 +1520,99 @@ Read-only by construction: CAPABILITY → AUTHENTICATE PLAIN (or quoted LOGIN, A
 5. `sales@altasme.com` and `mail-worker/wrangler.toml`'s `MAIL_SMTP_HOST` still point at Z.com. That's staff mail, untouched here; move it when that mailbox itself moves.
 6. Existing `zcom` services (if any) keep working as manual records. Switch them over with the optional `UPDATE`s at the bottom of the migration file once they really live at Purelymail.
 7. Watch the first `message_sync` log rows and the first real API errors (39.2's unverified error codes).
+
+---
+
+## 40. Email Services: several Purelymail accounts, managed from ClientKeeper, with stored mailbox logins [2026-12-09]
+
+The operator: "ClientKeeper is where we set things up. Please note as well that we may be using multiple purelymail accounts to make our client base." Asked how far ClientKeeper should go with credentials, they chose **everything**:
+- Purelymail accounts and their API tokens are added in ClientKeeper.
+- Each mailbox's login is created through the API and stored here.
+- Nobody edits `MAIL_SMTP_PROFILES_JSON` per mailbox again.
+- Client login still checks the client's own password live.
+
+This supersedes §39.2's single `PURELYMAIL_API_TOKEN` secret (no longer read anywhere) and §39.8 steps 2 and 4.
+
+### 40.1 Hosting accounts (`email_provider_accounts`)
+
+- **Where staff manage them:** Email Services → **Hosting Accounts** (`/email-services/accounts`, `EmailHostingAccountsPage.tsx`). Staff add an account (name + Purelymail API token), rename it, replace its token, disable or enable it, and **Check** it.
+- **Which roles:** any staff role can view the list. Every change is owner/admin only (`requireEmailAdmin`).
+- **Routes:** `GET/POST /api/app/email-provider-accounts`, `PATCH /api/app/email-provider-accounts/:id`, `POST .../:id/check`.
+- **Library:** `functions/_lib/emailServices/providerAccounts.ts`.
+- **Tokens are write-only:**
+  - Before saving, a token is checked against Purelymail (`checkAccountCredit`). A token Purelymail rejects is not saved.
+  - It is stored encrypted: AES-256-GCM via webmail-kit `encryptSecret`, under the `MAIL_CREDENTIALS_KEY` secret, bound to `email_provider_accounts:<id>`.
+  - No response ever includes the token or its ciphertext. Only the last 4 characters come back (`api_token_hint`).
+  - Every change goes to `audit_log` (`entity_type = 'email_provider_account'`) without the token.
+  - With no `MAIL_CREDENTIALS_KEY`, adding an account is refused (503) and the page says why.
+- **Each service is tied to one account** through `email_services.provider_account_id`:
+  - It is chosen in "New Email Service". If only one active account exists, it is preselected.
+  - It can also be set on the service's Provider card (`PATCH /api/app/email-services/:id { providerAccountId }`, `setServiceProviderAccount`).
+  - Moving a service to another account is refused while it has live mailboxes at the current one. Those mailboxes exist only in that Purelymail account.
+- **Every provider call for a service** goes through `providerForService()`, which decrypts that account's token.
+  - A service with no account gets the honest placeholder, with a message saying to choose one. So does an account that is missing, disabled or undecryptable. Mailbox creation then fails without using a slot.
+  - `getEmailProvider(name, account?, message?)` no longer reads env.
+
+### 40.2 Mailbox logins (`mail_account_credentials`, webmail-kit)
+
+- **What it is:** for a Purelymail mailbox, ClientKeeper creates an **app password** (`createAppPassword`) under the service's hosting account. It stores it encrypted in webmail-kit's `mail_account_credentials`, keyed by the mailbox's `mail_accounts` row.
+- **What uses it:** the kit's send queue (`resolveAccountSmtpConfig`) and the IMAP inbox sync both use this one login.
+- **What it isn't:** an app password is not the mailbox password. The client's password is never stored anywhere and is unaffected.
+- **Module:** `functions/_lib/emailServices/mailboxLogins.ts` (`ensureMailboxLogin`).
+- **When it runs:**
+  - Automatically right after "Provision mailbox" succeeds.
+  - Automatically after "Fulfill manually", if the service has an account.
+  - On demand with **Create login** / **Rotate login** on an active mailbox row (`POST .../mailboxes/:mailboxId/login { rotate }`).
+  - If the automatic step fails, the mailbox still exists, and the UI says to use Create login.
+- **Rotate:** creates and stores the new password first, then revokes the old one (`deleteAppPassword`). If the revoke fails, that is logged (`revoke_login`) and reported, and the new login stays in place.
+- **Delete:** when a mailbox is confirmed deleted at the provider, its stored login is deleted in the same batch.
+- **Logging:** the provisioning log records `create_login` / `revoke_login` with the outcome and a label, never a password.
+- **Credential order everywhere:**
+  1. The stored login.
+  2. Otherwise the mailbox's `MAIL_SMTP_PROFILES_JSON` profile. This fallback keeps hand-configured mailboxes working, e.g. `sales@altasme.com` on Z.com.
+- **Where that order applies:**
+  - Webmail sending: kit `send.ts`.
+  - The identities list's SMTP status (`accountSmtpStatus`).
+  - The IMAP sync (`imapPollSync.ts`: `loadAccountCredential`, then `resolveImapConfig`).
+  - Client login (§37, `login.ts`). Client login only takes the server and login name from it. The password checked is always the one the client typed, so the stored app password does not open `/mail/client` (tested).
+
+### 40.3 webmail-kit changes (repo `altasme/webmail`, commit `1c71707`, both pins here)
+
+- **`src/credentials.ts`:**
+  - `generateCredentialsKey`, `encryptSecret`/`decryptSecret` (`v1:iv:ct`, context-bound).
+  - `accountCredentialStatement` (upsert).
+  - `describeAccountCredential` (no decryption).
+  - `loadAccountCredential`, `resolveAccountSmtpConfig`, `accountSmtpStatus`.
+- `mail_account_credentials` added to `schema/mail-schema.sql`.
+- `attemptSendJob` resolves the stored login first.
+- 3 new tests there.
+
+### 40.4 Schema
+
+The migration `docs/migrations/2026-12-09-purelymail-provider.sql` (one file with §39's changes) now also:
+- creates `email_provider_accounts` (unique `(provider, name)`) and `mail_account_credentials`;
+- adds `email_services.provider_account_id`.
+
+It was re-verified against a database built from the old schema: rows kept, no foreign-key violations, defaults applied, indexes rebuilt. The fixture carries the same definitions. **clienthub's `d1/schema.sql` still has to be updated to match** (this session can't write there).
+
+### 40.5 How this was tested
+
+- `npm test`: **212 pass, 1 skip** (the drift guard). New tests:
+  - `tests/emailServices/providerAccounts.test.ts` (10): token verified, encrypted, never listed or audited; refusals (no key, rejected token, taken name); per-service token selection, disabled and undecryptable accounts; account choice at creation and the move guard; login create/no-op/rotate/revoke-failure; no key / provider failure stores nothing; delete removes the login; IMAP reads with the stored login ahead of an env profile; check records its result.
+  - 2 adapter tests for `createAppPassword`/`deleteAppPassword`/`checkAccountCredit`.
+  - 1 client-login test: the stored login's server is used with the client's password, and the stored app password is refused.
+- Also clean: `tsc` (functions and app), lint, build, the mail-worker typecheck, and `wrangler deploy --dry-run`.
+- The new page, the account picker and the login buttons were checked in a browser with the API mocked, at 390 px and 1280 px: layout width equals the viewport, no console errors.
+- **Nothing ran against the real Purelymail API, and nothing was deployed.**
+
+### 40.6 Operator checklist (replaces §39.8 steps 2 and 4)
+
+1. Back up D1. Run `docs/migrations/2026-12-09-purelymail-provider.sql` against production **before** deploying. Mirror the new tables and columns into `clienthub/d1/schema.sql`.
+2. Generate one master key: 32 random bytes, base64. For example `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`, run on your own machine. Set it as the secret **`MAIL_CREDENTIALS_KEY`** on **both** the ClientKeeper Pages project and the mail worker, with the same value.
+   - Losing or changing it makes every stored token and login unreadable. They would have to be re-entered or re-created, so keep a copy somewhere safe.
+   - Never paste it in chat.
+3. Deploy ClientKeeper and the mail worker.
+4. In ClientKeeper → Email Services → Hosting Accounts, add each Purelymail account with its API token (Purelymail → Account → API).
+5. Choose an account on each service, then create mailboxes from ClientKeeper. Logins are created automatically. For mailboxes that already exist, use **Create login** on each row.
+6. `PURELYMAIL_API_TOKEN` is no longer read and can be deleted. Existing `MAIL_SMTP_PROFILES_JSON` entries keep working as the fallback. Remove a mailbox's entry once it has a stored login, if you like.
+7. DNS per client domain is unchanged from §39.8 step 3.

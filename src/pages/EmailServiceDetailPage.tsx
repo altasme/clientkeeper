@@ -17,7 +17,10 @@ import {
   declineEmailMailboxRequest,
   deleteEmailMailbox,
   discardEmailMailbox,
+  createMailboxLogin,
   fetchEmailPlans,
+  fetchProviderAccounts,
+  setServiceProviderAccount,
   fetchEmailService,
   fetchEmailServiceLogs,
   fetchMailboxRequestLinks,
@@ -38,6 +41,7 @@ import {
   type Discrepancy,
   type EmailMailbox,
   type EmailPlan,
+  type ProviderAccount,
   type EmailServiceDetail,
   type LifecycleAction,
   type MailboxRequestLink,
@@ -189,6 +193,7 @@ export default function EmailServiceDetailPage() {
 
   const [detail, setDetail] = useState<EmailServiceDetail | null>(null);
   const [plans, setPlans] = useState<EmailPlan[]>([]);
+  const [hostingAccounts, setHostingAccounts] = useState<ProviderAccount[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "warn" | "error"; text: string } | null>(() => {
     const warn = searchParams.get("warn");
@@ -216,6 +221,9 @@ export default function EmailServiceDetailPage() {
   }, [id]);
   useEffect(() => {
     fetchEmailPlans().then(setPlans).catch(() => setPlans([]));
+    fetchProviderAccounts()
+      .then((r) => setHostingAccounts(r.accounts))
+      .catch(() => setHostingAccounts([]));
     if (searchParams.get("warn")) setSearchParams({}, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -254,8 +262,9 @@ export default function EmailServiceDetailPage() {
       confirmLabel: "Provision",
       onConfirm: async (v) => {
         try {
-          await provisionEmailMailbox(s.id, { domainId: v.domainId!, localPart: v.localPart!.trim(), password: v.password!, isPrimary: v.isPrimary === "yes", idempotencyKey: crypto.randomUUID() });
-          setNotice({ kind: "ok", text: "Mailbox created at the provider." });
+          const r = await provisionEmailMailbox(s.id, { domainId: v.domainId!, localPart: v.localPart!.trim(), password: v.password!, isPrimary: v.isPrimary === "yes", idempotencyKey: crypto.randomUUID() });
+          if (r.login && "error" in r.login) setNotice({ kind: "warn", text: `Mailbox created, but its webmail login wasn't: ${r.login.error} Use "Create login" on the mailbox to try again.` });
+          else setNotice({ kind: "ok", text: r.login ? "Mailbox created at the provider, with its webmail login." : "Mailbox created at the provider." });
         } catch (err) {
           // 502/503 (provider failed, slot released) and 202-style answers
           // still produced a record; show the reason and refresh.
@@ -269,6 +278,34 @@ export default function EmailServiceDetailPage() {
   const mailboxActions = (m: EmailMailbox) => {
     const out: ReactNode[] = [];
     if (!canManage || cancelled) return out;
+    // Webmail login (§40): an app password ClientKeeper creates and stores.
+    if (m.status === "active" && m.bridgedMailAccountId && s.provider.name === "purelymail" && s.provider.account) {
+      const rotate = Boolean(m.loginStoredAt);
+      out.push(
+        <button
+          key="login"
+          type="button"
+          className={secondaryBtn}
+          onClick={() =>
+            setPrompt({
+              title: rotate ? `Replace webmail login for ${m.address}` : `Create webmail login for ${m.address}`,
+              description: rotate
+                ? "Creates a new Purelymail app password, stores it, then revokes the old one. Sending and the inbox sync switch to it right away. The client's own password is not affected."
+                : "Creates a Purelymail app password for this mailbox and stores it encrypted. Webmail sends with it and the inbox sync reads with it. Nobody sees it, and the client's own password is not affected.",
+              fields: [],
+              confirmLabel: rotate ? "Replace login" : "Create login",
+              onConfirm: () =>
+                run(async () => {
+                  const r = await createMailboxLogin(s.id, m.id, rotate);
+                  if (r.rotated && r.oldLoginRevoked === false) throw new Error("New login stored, but the old app password couldn't be revoked at Purelymail. Revoke it there.");
+                }, rotate ? `Webmail login for ${m.address} replaced.` : `Webmail login for ${m.address} created.`),
+            })
+          }
+        >
+          {rotate ? "Rotate login" : "Create login"}
+        </button>
+      );
+    }
     // Manual fulfillment (CLAUDE.md §35): the mailbox was created by hand
     // in the host's dashboard (Purelymail). Offered on any reserved/needs-review/failed row
     // (a client request, or recovering a staff attempt).
@@ -428,7 +465,7 @@ export default function EmailServiceDetailPage() {
       {!s.provider.configured && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <p className="font-semibold">Provider not connected</p>
-          <p className="mt-0.5">{s.provider.message} You can set up plans, domains and allowances now; mailbox creation will fail without using a slot until the integration exists.</p>
+          <p className="mt-0.5">{s.provider.message} You can set up plans, domains and allowances now; mailbox creation fails without using a slot until a hosting account is chosen (Provider card below).</p>
         </div>
       )}
 
@@ -552,7 +589,12 @@ export default function EmailServiceDetailPage() {
                     <span className="font-medium text-ink">{m.address}</span>
                     <span className="ml-2 text-xs text-ink/50">{m.isPrimary ? "Primary" : "Standard"}</span>
                     {isClientRequest(m) && <span className="ml-2 whitespace-nowrap rounded-full bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-700">Requested by client</span>}
-                    {m.bridgedMailAccountId && <p className="mt-0.5 text-xs text-ink/50">Linked to webmail</p>}
+                    {m.bridgedMailAccountId && (
+                      <p className="mt-0.5 text-xs text-ink/50">
+                        Linked to webmail
+                        {s.provider.name === "purelymail" && m.status === "active" && (m.loginStoredAt ? ` · login stored ${formatDate(m.loginStoredAt)}` : <span className="text-amber-700"> · no login yet</span>)}
+                      </p>
+                    )}
                     {m.lastError && <p className="mt-1 max-w-sm text-xs text-red-600">{m.lastError}</p>}
                   </td>
                   <td className="py-2 pr-4">
@@ -765,6 +807,45 @@ export default function EmailServiceDetailPage() {
           <dl className="grid grid-cols-2 gap-4">
             <Field label="Provider">{s.provider.displayName}</Field>
             <Field label="Integration">{s.provider.configured ? "Connected" : <span className="text-amber-700">Not configured</span>}</Field>
+            {s.provider.name === "purelymail" && (
+              <Field label="Hosting account">
+                {s.provider.account ? (
+                  <span>
+                    {s.provider.account.name}
+                    {s.provider.account.status === "disabled" && <span className="ml-1 text-xs text-amber-700">(disabled)</span>}
+                  </span>
+                ) : (
+                  <span className="text-amber-700">None chosen</span>
+                )}
+                {canManage && !cancelled && (
+                  <button
+                    type="button"
+                    className="ml-2 text-xs font-semibold text-brand-blue hover:underline"
+                    onClick={() =>
+                      setPrompt({
+                        title: "Hosting account",
+                        description: "The Purelymail account this service's mailboxes are created in. It can't be changed once mailboxes exist there.",
+                        fields: [
+                          {
+                            name: "accountId",
+                            label: "Account",
+                            type: "select",
+                            options: [
+                              ...(s.provider.account ? [{ value: s.provider.account.id, label: s.provider.account.name }] : [{ value: "", label: "Choose an account" }]),
+                              ...hostingAccounts.filter((a) => a.status === "active" && a.id !== s.provider.account?.id).map((a) => ({ value: a.id, label: a.name })),
+                            ],
+                          },
+                        ],
+                        confirmLabel: "Save",
+                        onConfirm: (v) => run(() => setServiceProviderAccount(s.id, v.accountId || null), "Hosting account saved."),
+                      })
+                    }
+                  >
+                    {s.provider.account ? "Change" : "Choose"}
+                  </button>
+                )}
+              </Field>
+            )}
             <Field label="Provider service id">
               <span className="font-mono text-xs">{s.provider.providerServiceId ?? "—"}</span>
               {canManage && !cancelled && (
@@ -903,6 +984,7 @@ export default function EmailServiceDetailPage() {
       <FulfillMailboxModal
         serviceId={s.id}
         serviceProviderId={s.provider.providerServiceId}
+        hostingAccountName={s.provider.name === "purelymail" && s.provider.account?.status === "active" ? s.provider.account.name : null}
         mailbox={fulfilling}
         onClose={() => setFulfilling(null)}
         onDone={(text) => {

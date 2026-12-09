@@ -53,6 +53,7 @@ export interface ServiceRow {
   id: string;
   client_id: string;
   provider: ProviderName;
+  provider_account_id: string | null;
   provider_service_id: string | null;
   plan_id: string | null;
   plan_name_snapshot: string | null;
@@ -545,8 +546,11 @@ export async function deleteMailbox(
       .bind(previous, providerError!.code, `Delete failed: ${providerError!.message}`.slice(0, 500), done, mailbox.id);
   }
 
+  // A mailbox that is gone at the provider takes its stored login with it (§40).
+  const forgetLogin = confirmedGone && mailbox.mail_account_id ? [db.prepare(`DELETE FROM mail_account_credentials WHERE account_id = ?`).bind(mailbox.mail_account_id)] : [];
   await db.batch([
     update,
+    ...forgetLogin,
     provisioningLogStatement(db, { serviceId: service.id, mailboxId: mailbox.id, provider: service.provider, operation: "delete_mailbox", error: confirmedGone ? null : providerError, durationMs, actor: input.actor, now: done }),
     auditStatement(db, {
       serviceId: service.id,

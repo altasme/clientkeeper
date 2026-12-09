@@ -2,9 +2,10 @@
 //  NOT A WORKING INTEGRATION.  THIS ADAPTER NEVER TALKS TO ANY PROVIDER.
 // ============================================================================
 //
-// Stands in for a provider with no usable adapter: Purelymail when
-// PURELYMAIL_API_TOKEN is not set, and the legacy name "zcom" always
-// (Z.com never had an adapter and was replaced by Purelymail, §39).
+// Stands in for a provider with no usable adapter: a Purelymail service
+// with no (or a disabled, or undecryptable) hosting account, and the legacy
+// name "zcom" always (Z.com never had an adapter; replaced by Purelymail,
+// §39/§40). The message says which, so staff know what to fix.
 //
 // Every operation returns a `not_configured` failure with
 // outcome 'not_performed' (we provably did nothing, so the engine releases
@@ -18,23 +19,26 @@
 import type { EmailHostingProvider, ProviderError, ProviderName, ProviderResult, ProviderStatus } from "./types";
 
 export const PROVIDER_NOT_CONFIGURED_MESSAGE =
-  "Email provider not configured: set the PURELYMAIL_API_TOKEN secret to connect Purelymail (Z.com services have no integration). Nothing was sent to any provider.";
+  "Email provider not configured: choose a Purelymail hosting account for this service (Email Services -> Hosting accounts). Z.com services have no integration. Nothing was sent to any provider.";
 
 export class NotConfiguredProvider implements EmailHostingProvider {
   // Lets anything that holds a provider check, without guessing from
   // results, that it is the placeholder.
   readonly isPlaceholder = true as const;
 
-  constructor(readonly name: ProviderName) {}
+  constructor(
+    readonly name: ProviderName,
+    private readonly message: string = PROVIDER_NOT_CONFIGURED_MESSAGE
+  ) {}
 
   status(): ProviderStatus {
-    return { configured: false, displayName: providerDisplayName(this.name), message: PROVIDER_NOT_CONFIGURED_MESSAGE };
+    return { configured: false, displayName: providerDisplayName(this.name), message: this.message };
   }
 
   private fail<T>(): Promise<ProviderResult<T>> {
     const error: ProviderError = {
       code: "not_configured",
-      message: PROVIDER_NOT_CONFIGURED_MESSAGE,
+      message: this.message,
       outcome: "not_performed",
       retryable: false,
     };
@@ -75,6 +79,15 @@ export class NotConfiguredProvider implements EmailHostingProvider {
     return this.fail<never>();
   }
   getAttachment() {
+    return this.fail<never>();
+  }
+  checkAccount() {
+    return this.fail<never>();
+  }
+  createMailboxLogin() {
+    return this.fail<never>();
+  }
+  revokeMailboxLogin() {
     return this.fail<never>();
   }
 }

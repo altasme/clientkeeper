@@ -8,7 +8,7 @@
 import type { StaffUser } from "../../../../../../_lib/roles";
 import { loadService, retryMailbox } from "../../../../../../_lib/emailServices/engine";
 import { json, param, readBody, requireEmailAdmin, staffActor, type EmailEnv } from "../../../../../../_lib/emailServices/http";
-import { getEmailProvider } from "../../../../../../_lib/emailServices/provider";
+import { providerForService } from "../../../../../../_lib/emailServices/providerAccounts";
 import { provisionResponse } from "../../../../../../_lib/emailServices/responses";
 import { validateMailboxPassword } from "../../../../../../_lib/emailServices/validation";
 
@@ -22,6 +22,6 @@ export const onRequestPost: PagesFunction<EmailEnv, "serviceId" | "mailboxId", {
   const service = await loadService(env.DB, param(params.serviceId));
   if (!service) return json(404, { error: "Email service not found." });
   return provisionResponse(
-    await retryMailbox(env.DB, getEmailProvider(service.provider, env), { serviceId: service.id, mailboxId: param(params.mailboxId), password: password.password, actor: staffActor(data.staffUser) })
+    await retryMailbox(env.DB, await providerForService(env.DB, env, service), { serviceId: service.id, mailboxId: param(params.mailboxId), password: password.password, actor: staffActor(data.staffUser) })
   );
 };
