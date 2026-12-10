@@ -19,11 +19,20 @@
 -- tests/emailServices/schema.fixture.sql, which the drift guard compares;
 -- mail_account_credentials also belongs in the webmail block there.
 --
--- Run ONCE against the shared production D1, e.g.
---   wrangler d1 execute <db-name> --remote --file=docs/migrations/2026-12-09-purelymail-provider.sql
--- Take a backup first (wrangler d1 export / Time Travel). defer_foreign_keys
--- lets the referenced tables be swapped inside one transaction; children
--- keep referencing the names email_services / email_mailboxes.
+-- APPLIED to production altaventures_db on 2026-12-10 (Time Travel restore
+-- point taken first: bookmark 00000231-00000000-0000513d-999e513f4230f692e8d05f6907b673d4).
+--
+-- To run it elsewhere: send the whole file as ONE statement batch through
+-- D1's query path, e.g.
+--   wrangler d1 execute <db-name> --remote --command "$(cat docs/migrations/2026-12-09-purelymail-provider.sql)"
+-- NOT with --file. --file uploads through D1's import path, which ignores
+-- PRAGMA defer_foreign_keys, so dropping the referenced email_services table
+-- fails with "FOREIGN KEY constraint failed" (D1 rolls back cleanly). Seen
+-- on production 2026-12-10. On the query path defer_foreign_keys lets the
+-- referenced tables be swapped inside one transaction; children keep
+-- referencing the names email_services / email_mailboxes.
+-- Back up first with Time Travel: `wrangler d1 export` refuses this database
+-- because of the mail_messages_fts (FTS5) virtual table.
 --
 -- 5. Every existing 'zcom' service becomes 'purelymail', and every
 --    'zcom_poll_sync' mailbox becomes 'imap_poll_sync' (the operator's

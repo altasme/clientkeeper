@@ -10,6 +10,7 @@
 --
 -- Run ONCE against the shared production D1, e.g.
 --   wrangler d1 execute <db-name> --remote --file=docs/migrations/2026-12-10-proposal-signature-override.sql
+-- APPLIED to production altaventures_db on 2026-12-10.
 -- Plain ADD COLUMNs: no table rebuild, existing rows get NULL. If one line
 -- fails with "duplicate column name", that column is already there.
 -- The code tolerates these columns being absent until this runs, except

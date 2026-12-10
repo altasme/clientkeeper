@@ -1608,9 +1608,14 @@ It was re-verified against a database built from the old schema: rows kept, no f
 ### 40.6 Operator checklist (replaces §39.8 steps 2 and 4)
 
 1. Back up D1. Run `docs/migrations/2026-12-09-purelymail-provider.sql` against production **before** deploying. Mirror the new tables and columns into `clienthub/d1/schema.sql`.
+   - **Done 2026-12-10** on production `altaventures_db`, together with `2026-12-10-proposal-signature-override.sql`. Restore point: Time Travel bookmark `00000231-00000000-0000513d-999e513f4230f692e8d05f6907b673d4`. Both were first rehearsed on a full copy of the live rows: no row lost, `foreign_key_check` empty.
+   - **D1 gotcha:** `wrangler d1 execute --file` failed on the Purelymail migration with `FOREIGN KEY constraint failed` (rolled back cleanly). The file/import path ignores `PRAGMA defer_foreign_keys`. Sending the same SQL as one batch through the query path (`--command "$(cat file)"`, or the REST `/query` endpoint) works. Any later table rebuild of a referenced table needs the same route.
+   - `wrangler d1 export` refuses this database (FTS5 virtual table `mail_messages_fts`), so back up with Time Travel.
+   - Still to do: mirror the tables and columns into `clienthub/d1/schema.sql`.
 2. Generate one master key: 32 random bytes, base64. For example `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`, run on your own machine. Set it as the secret **`MAIL_CREDENTIALS_KEY`** on **both** the ClientKeeper Pages project and the mail worker, with the same value.
    - Losing or changing it makes every stored token and login unreadable. They would have to be re-entered or re-created, so keep a copy somewhere safe.
    - Never paste it in chat.
+   - **Done 2026-12-10:** set on the `clientkeeper` Pages project (production) and on `clientkeeper-mail-worker`.
 3. Deploy ClientKeeper and the mail worker.
 4. In ClientKeeper → Email Services → Hosting Accounts, add each Purelymail account with its API token (Purelymail → Account → API).
 5. Choose an account on each service (including every former Z.com service, which the migration has switched to Purelymail), then create mailboxes from ClientKeeper. Logins are created automatically. For mailboxes that already exist, use **Create login** on each row.
