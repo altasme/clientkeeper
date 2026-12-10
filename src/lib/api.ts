@@ -1009,6 +1009,9 @@ export interface ProposalDetail {
   updatedAt: string;
   versions: ProposalVersion[];
   signature: ProposalSignature | null;
+  // [2026-12-10] §41: accepted by staff without a signature (paid directly).
+  signatureOverride: { at: string; byName: string | null; reason: string } | null;
+  lead: { fullName: string | null; businessName: string | null; email: string | null; phone: string | null; status: string } | null;
 }
 
 // [2026-10-15] Flattened to /api/app/proposals/:id -- a proposal no
@@ -1037,6 +1040,13 @@ export function updateProposalDraft(
 
 export function publishProposal(proposalId: string): Promise<{ status: ProposalStatus; versionNumber: number }> {
   return apiFetch(`/api/app/proposals/${proposalId}/publish`, { method: "POST" });
+}
+
+export function acceptProposalWithoutSignature(
+  proposalId: string,
+  body: { reason: string; createClient?: boolean; client?: { fullName: string; businessName: string; email: string; phone?: string } }
+): Promise<{ status: ProposalStatus; clientId: string | null; createdClient: boolean }> {
+  return apiFetch(`/api/app/proposals/${proposalId}/accept-without-signature`, { method: "POST", body: JSON.stringify(body) });
 }
 
 export function revokeProposal(proposalId: string): Promise<{ ok: true }> {

@@ -4,27 +4,33 @@
 import { activationChecklist, assignPlan, addDomain, getAllowance, loadService, sweepExpiredServices, sweepStaleMailboxes, type DomainRow, type EngineResult, type MailboxRow, type ServiceRow } from "./engine";
 import { auditStatement, clientActivityStatement, type Actor } from "./logs";
 import { COUNTED_MAILBOX_SQL, effectiveServiceStatus, type Allowance } from "./policy";
-import { getEmailProvider, providerDisplayName } from "./provider";
+import { DEFAULT_PROVIDER, providerDisplayName } from "./provider";
+import { loadProviderAccount, providerForService, type AccountsEnv } from "./providerAccounts";
 
 const nowIso = () => new Date().toISOString();
 
 export async function createService(
   db: D1Database,
-  input: { clientId: string; planId: string | null; domain: string | null; internalNotes: string | null; providerServiceId: string | null; actor: Actor; now?: string }
+  input: { clientId: string; planId: string | null; domain: string | null; internalNotes: string | null; providerServiceId: string | null; providerAccountId?: string | null; actor: Actor; now?: string }
 ): Promise<EngineResult<{ serviceId: string; warnings: string[] }>> {
   const now = input.now ?? nowIso();
   const client = await db.prepare(`SELECT id, business_name FROM clients WHERE id = ?`).bind(input.clientId).first<{ id: string; business_name: string }>();
   if (!client) return { ok: false, status: 404, code: "client_not_found", error: "Client not found." };
+  const providerAccountId = input.providerAccountId ?? null;
+  if (providerAccountId) {
+    const account = await loadProviderAccount(db, providerAccountId);
+    if (!account || account.status !== "active" || account.provider !== DEFAULT_PROVIDER) return { ok: false, status: 400, code: "invalid_provider_account", error: "Choose an active Purelymail hosting account." };
+  }
 
   const id = crypto.randomUUID();
   await db.batch([
     db
       .prepare(
-        `INSERT INTO email_services (id, client_id, provider, provider_service_id, status, internal_notes, created_by, created_at, updated_at)
-         VALUES (?, ?, 'zcom', ?, 'pending_setup', ?, ?, ?, ?)`
+        `INSERT INTO email_services (id, client_id, provider, provider_account_id, provider_service_id, status, internal_notes, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'pending_setup', ?, ?, ?, ?)`
       )
-      .bind(id, input.clientId, input.providerServiceId, input.internalNotes, input.actor.type === "staff" ? input.actor.id : null, now, now),
-    auditStatement(db, { serviceId: id, actor: input.actor, action: "service_created", after: { clientId: input.clientId }, now }),
+      .bind(id, input.clientId, DEFAULT_PROVIDER, providerAccountId, input.providerServiceId, input.internalNotes, input.actor.type === "staff" ? input.actor.id : null, now, now),
+    auditStatement(db, { serviceId: id, actor: input.actor, action: "service_created", after: { clientId: input.clientId, providerAccountId }, now }),
     clientActivityStatement(db, input.clientId, "email_service_created", "Email service created", input.actor.type === "staff" ? input.actor.id : null, now),
   ]);
 
@@ -76,6 +82,41 @@ export async function updateServiceFields(
     }),
   ]);
   return { ok: true, value: { service: (await loadService(db, input.serviceId))! } };
+}
+
+// Ties a service to a hosting account (§40). Free to set while nothing
+// exists at a provider yet; once the service has mailboxes that were
+// created at one Purelymail account, moving it to another would point
+// every later call (delete, password, logins) at an account that doesn't
+// hold them, so that is refused.
+export async function setServiceProviderAccount(
+  db: D1Database,
+  input: { serviceId: string; providerAccountId: string | null; actor: Actor; now?: string }
+): Promise<EngineResult<{ service: ServiceRow }>> {
+  const now = input.now ?? nowIso();
+  const before = await loadService(db, input.serviceId);
+  if (!before) return { ok: false, status: 404, code: "service_not_found", error: "Email service not found." };
+  if (before.status === "cancelled") return { ok: false, status: 409, code: "service_cancelled", error: "This service has been decommissioned." };
+  if (before.provider !== DEFAULT_PROVIDER) return { ok: false, status: 409, code: "legacy_provider", error: "Only Purelymail services use hosting accounts." };
+  if (input.providerAccountId === before.provider_account_id) return { ok: true, value: { service: before } };
+  if (input.providerAccountId) {
+    const account = await loadProviderAccount(db, input.providerAccountId);
+    if (!account || account.status !== "active" || account.provider !== before.provider) return { ok: false, status: 400, code: "invalid_provider_account", error: "Choose an active Purelymail hosting account." };
+  }
+  if (before.provider_account_id) {
+    const live = await db
+      .prepare(`SELECT COUNT(*) AS n FROM email_mailboxes WHERE service_id = ? AND status IN ('provisioning', 'active', 'needs_review', 'deleting')`)
+      .bind(before.id)
+      .first<{ n: number }>();
+    if ((live?.n ?? 0) > 0) {
+      return { ok: false, status: 409, code: "mailboxes_exist", error: "This service already has mailboxes at its current hosting account. Delete them there first, or keep the account." };
+    }
+  }
+  await db.batch([
+    db.prepare(`UPDATE email_services SET provider_account_id = ?, updated_at = ? WHERE id = ?`).bind(input.providerAccountId, now, before.id),
+    auditStatement(db, { serviceId: before.id, actor: input.actor, action: "service_provider_account_set", before: { providerAccountId: before.provider_account_id }, after: { providerAccountId: input.providerAccountId }, now }),
+  ]);
+  return { ok: true, value: { service: (await loadService(db, before.id))! } };
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +223,7 @@ function serializeMailbox(m: MailboxRow, creatorNames: Map<string, string>) {
   };
 }
 
-export async function getServiceDetail(db: D1Database, serviceId: string) {
+export async function getServiceDetail(db: D1Database, serviceId: string, env: AccountsEnv = {}) {
   const now = nowIso();
   await sweepExpiredServices(db, serviceId, now);
   await sweepStaleMailboxes(db, serviceId, now);
@@ -216,7 +257,16 @@ export async function getServiceDetail(db: D1Database, serviceId: string) {
     for (const u of users.results) creatorNames.set(u.id, u.name);
   }
 
-  const provider = getEmailProvider(s.provider);
+  const provider = await providerForService(db, env, s);
+  const account = s.provider_account_id ? await loadProviderAccount(db, s.provider_account_id) : null;
+  // Which bridged mailboxes already have a stored login (never decrypted here).
+  const logins = await db
+    .prepare(
+      `SELECT m.id AS mailbox_id, c.updated_at FROM email_mailboxes m JOIN mail_account_credentials c ON c.account_id = m.mail_account_id WHERE m.service_id = ?`
+    )
+    .bind(s.id)
+    .all<{ mailbox_id: string; updated_at: string }>();
+  const loginByMailbox = new Map(logins.results.map((l) => [l.mailbox_id, l.updated_at]));
   const providerStatus = provider.status();
   let lastSyncDetails: unknown = null;
   try {
@@ -251,7 +301,7 @@ export async function getServiceDetail(db: D1Database, serviceId: string) {
     allowance,
     activationChecklist: checklist,
     domains: domains.results.map((d) => ({ id: d.id, domain: d.domain, isPrimary: !!d.is_primary, status: d.status, providerDomainId: d.provider_domain_id, createdAt: d.created_at, removedAt: d.removed_at })),
-    mailboxes: mailboxes.results.map((m) => serializeMailbox(m, creatorNames)),
+    mailboxes: mailboxes.results.map((m) => ({ ...serializeMailbox(m, creatorNames), loginStoredAt: loginByMailbox.get(m.id) ?? null })),
     entitlements: entitlements.results.map((e) => ({
       id: e.id,
       kind: e.kind,
@@ -264,6 +314,7 @@ export async function getServiceDetail(db: D1Database, serviceId: string) {
     provider: {
       name: s.provider,
       displayName: providerDisplayName(s.provider),
+      account: account ? { id: account.id, name: account.name, status: account.status, tokenHint: account.api_token_hint } : null,
       configured: providerStatus.configured,
       message: providerStatus.message,
       providerServiceId: s.provider_service_id,

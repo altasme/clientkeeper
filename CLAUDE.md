@@ -1469,3 +1469,183 @@ All scratch files (wrangler config, `.dev.vars`, the local D1, the scripts) were
 - **The panel is trusted for its own users.** If a panel's own authentication is compromised, Webmail can't tell. The tenant boundary still caps the damage to that client's grantable mailboxes.
 - **Shared send limit.** SSO sends share the per-mailbox hourly limit and idempotency namespace with §37 password-login sends from the same mailbox.
 - **Not run against production** (no live Cloudflare action was taken), and not against the real Z.com SMTP server.
+
+---
+
+## 39. Purelymail replaces Z.com: a real provider adapter and IMAP inbound sync [2026-12-09]
+
+The operator's decision, verbatim: *"We're changing from z.com to purelymail as purelymail has an API unline z.com"*, then *"go with IMAP"* for inbound.
+
+### 39.1 What Purelymail's API does and doesn't cover
+
+Read from the spec (`https://news.purelymail.com/api/swagger-spec.js`, 2026-12-09). Every call is `POST https://purelymail.com/api/v0/<name>` with a JSON body and header `Purelymail-Api-Token`; success is `{ "result": … }`, failure `{ "code", "message" }`. Endpoints: users (`createUser` takes local part + `domainName`; `deleteUser`/`getUser`/`modifyUser` take the full address; `listUser` returns addresses), password-reset methods, routing rules, domains (`addDomain`, `getOwnershipCode`, `listDomains` with a per-domain MX/SPF/DKIM/DMARC pass/fail summary, `updateDomainSettings` incl. `recheckDns`, `deleteDomain`), app passwords, account credit. **No endpoint reads messages.** Mail is reachable only over IMAP (`imap.purelymail.com:993`), POP or SMTP (`smtp.purelymail.com:465/587`). Purelymail has one account-wide pool, no per-client "service".
+
+### 39.2 Adapter (`functions/_lib/emailServices/provider/purelymail.ts`)
+
+- `ProviderName` is now `"zcom" | "purelymail"`; `getEmailProvider("purelymail", env)` returns `PurelymailProvider` only when the `PURELYMAIL_API_TOKEN` secret is set, else the honest placeholder. `"zcom"` stays as a legacy name that always resolves to the placeholder. `DEFAULT_PROVIDER = "purelymail"`: `createService` writes it. Routes now pass `env` to `getEmailProvider` (`EmailEnv extends ProviderEnv`).
+- Mapping: `createMailbox` → `createUser` (`enablePasswordReset: false`, `sendWelcomeEmail: false`); `deleteMailbox`/`changeMailboxPassword`/`getMailboxDetails` → `deleteUser`/`modifyUser`/`getUser` by full address; `listMailboxes` → `listUser` filtered to the domain; `listDomains`/`getServiceDetails` → `listDomains`; `configureForwarding` → `createRoutingRule` for exactly that user (keepCopy adds the address itself as a target); `getUsage` → mailbox count only (no storage figures in the API). `providerMailboxId` = the full address; `providerServiceId` = null. The three message methods return `not_supported`.
+- Outcomes: a structured refusal is `not_performed`; a network error, 5xx or unparseable answer is `unknown` on writes (the engine holds the slot → `needs_review`) and `not_performed` on reads. There is no idempotency key at Purelymail; a retry after a lost answer gets "user exists" → `duplicate` → `needs_review`, never a second mailbox. **Unverified:** Purelymail's actual error `code` strings. `classify()` falls back on HTTP status and keywords; check the first real failures.
+- **API-provisioned mailboxes are bridged immediately.** On a successful Purelymail `createMailbox`, `runProvisioning` adds, in the same batch, the webmail bridge: a `mail_accounts` row with `smtp_profile = defaultSmtpProfileKey(serviceId, address)` (the same formula the fulfill modal already shows, now also exported from `engine.ts`; a test keeps the two copies equal), access for the staff member, and `mail_account_id`. The shared code is `bridgeAccountStatements()`, also used by manual fulfillment now.
+
+### 39.3 IMAP client (`@altasme/webmail-kit`, `src/imap.ts` + `src/imapTransport.ts`, commit `150ad09`)
+
+Read-only by construction: CAPABILITY → AUTHENTICATE PLAIN (or quoted LOGIN, ASCII only) → **EXAMINE** → `UID FETCH n:* (UID RFC822.SIZE)` → `UID FETCH <uid> (UID BODY.PEEK[])` → LOGOUT. No SELECT/STORE/EXPUNGE/COPY/MOVE/APPEND, so the client's own mail app sees nothing change and nothing gets marked read. Byte-exact literal handling, UIDVALIDITY-aware cursor (`lastUid` in the result), oversized messages reported in `skipped`, errors classified and never containing the password. 9 tests against a scripted fake server in that repo (`npm test`). Both `package.json` pins here moved to that commit.
+
+### 39.4 Poll sync (`mail-worker/src/imapPollSync.ts`, replaces `zcomPollSync.ts`)
+
+- Candidates: `inbound_source = 'imap_poll_sync'`, active, bridged to an active inbound-enabled `mail_accounts` row; ≤5 per cron tick, each ≥2 min apart (oldest attempt first). ≤20 message bodies per mailbox per pass, ≤40 MB each.
+- Login: the account's `smtp_profile` entry in `MAIL_SMTP_PROFILES_JSON` (the same one used for sending and client login; Purelymail uses one login for both). IMAP host = the entry's optional `imapHost`/`imapPort`, else `imap.purelymail.com:993` when its `host` is `smtp.purelymail.com`. The entry's `username` must equal the mailbox address, or the sync refuses (same rule as §37 client login).
+- Each message goes through the package's `processInbound()` unchanged. The cursor (`{ uidValidity, lastUid }`) lives in the latest `message_sync` provisioning-log row's details (no schema change) and only moves past a message once it's stored, recognized as a duplicate, or recorded as an inbound failure. Any other error stops that mailbox at the last good message. A UIDVALIDITY change re-reads from UID 0 and dedupe absorbs it. The first pass imports existing mail oldest-first, 20 per pass.
+- Not covered: folders other than INBOX, mail sent from the client's own mail app (Purelymail's Sent folder), deletions on Purelymail's side (a message stays in webmail).
+- `mail-worker/src/index.ts` runs it after the package's own `scheduled()`. The Z.com sync and its test were deleted (it never ran).
+
+### 39.5 Schema (needs a live migration + a clienthub edit)
+
+`email_services.provider` was `CHECK (provider IN ('zcom'))` and `email_mailboxes.inbound_source` had no IMAP value. **`docs/migrations/2026-12-09-purelymail-provider.sql`** rebuilds both tables (SQLite can't alter a CHECK) to allow `'purelymail'` (new default) and `'imap_poll_sync'` (new default), copying every row. Verified against a database built from the old schema, with foreign keys on: rows kept, `foreign_key_check` clean, children still reference the rebuilt tables, every index recreated, unknown providers still refused. `tests/emailServices/schema.fixture.sql` carries the new definitions. **This session couldn't write to clienthub** (attaching it was refused), so the same two column lines must be changed in `clienthub/d1/schema.sql`. Until then the drift guard (skipped here, no clienthub checkout) will fail when run next to clienthub.
+
+### 39.6 UI copy
+
+`FulfillMailboxModal.tsx` now describes Purelymail: the mailbox id is prefilled with the address, and the runbook says to add the login to `MAIL_SMTP_PROFILES_JSON` on **both** the worker and the Pages project (`smtp.purelymail.com:465`), plus Purelymail's DNS set (MX, SPF, three DKIM CNAMEs, DMARC CNAME, ownership TXT). The fulfill route's error copy was updated to match.
+
+### 39.7 How this was tested
+
+`npm test`: **199 pass, 1 skip** (the drift guard): 9 new IMAP-sync tests, 9 Purelymail-adapter tests (request shapes, error and outcome mapping, token/password never in results, a real provision through the engine ending active and bridged, "user exists" → needs_review with no bridge, UI/engine profile-key parity). `npx tsc -p functions/tsconfig.json --noEmit`, `npm run lint`, `npm run build`, `mail-worker` typecheck and `wrangler deploy --dry-run` (bundle only) pass. **Nothing ran against the real Purelymail API or IMAP server, and nothing was deployed.**
+
+### 39.8 Operator checklist
+
+1. Back up D1, then run `docs/migrations/2026-12-09-purelymail-provider.sql` against production **before** deploying this code (a Purelymail service insert fails on the old CHECK). Paste the two changed column lines into `clienthub/d1/schema.sql`.
+2. Create a Purelymail API token (Purelymail account → API) and set it as `PURELYMAIL_API_TOKEN` on the ClientKeeper Pages project. The mail worker doesn't need it.
+3. Per client domain: add it in Purelymail, then publish Purelymail's DNS records in Cloudflare. Existing MX/SPF for the domain must be replaced.
+4. Per mailbox: create it from ClientKeeper (or by hand in Purelymail + "Fulfill manually"), then add its login to `MAIL_SMTP_PROFILES_JSON` on **both** the mail worker and the Pages project under the key ClientKeeper shows (`{"host":"smtp.purelymail.com","port":465,"security":"tls","username":"<address>","password":"…"}`), and redeploy both.
+5. `sales@altasme.com` and `mail-worker/wrangler.toml`'s `MAIL_SMTP_HOST` still point at Z.com. That's staff mail, untouched here; move it when that mailbox itself moves.
+6. ~~Existing `zcom` services keep working as manual records~~ **Changed 2026-12-10 (operator: "switch them all to purelymail"):** the migration now moves every existing `zcom` service to `purelymail` and every `zcom_poll_sync` mailbox to `imap_poll_sync` (its step 5). Each moved service then needs a hosting account and each existing mailbox a login (§40.6 step 5).
+7. Watch the first `message_sync` log rows and the first real API errors (39.2's unverified error codes).
+
+---
+
+## 40. Email Services: several Purelymail accounts, managed from ClientKeeper, with stored mailbox logins [2026-12-09]
+
+The operator: "ClientKeeper is where we set things up. Please note as well that we may be using multiple purelymail accounts to make our client base." Asked how far ClientKeeper should go with credentials, they chose **everything**:
+- Purelymail accounts and their API tokens are added in ClientKeeper.
+- Each mailbox's login is created through the API and stored here.
+- Nobody edits `MAIL_SMTP_PROFILES_JSON` per mailbox again.
+- Client login still checks the client's own password live.
+
+This supersedes §39.2's single `PURELYMAIL_API_TOKEN` secret (no longer read anywhere) and §39.8 steps 2 and 4.
+
+### 40.1 Hosting accounts (`email_provider_accounts`)
+
+- **Where staff manage them:** Email Services → **Hosting Accounts** (`/email-services/accounts`, `EmailHostingAccountsPage.tsx`). Staff add an account (name + Purelymail API token), rename it, replace its token, disable or enable it, and **Check** it.
+- **Which roles:** any staff role can view the list. Every change is owner/admin only (`requireEmailAdmin`).
+- **Routes:** `GET/POST /api/app/email-provider-accounts`, `PATCH /api/app/email-provider-accounts/:id`, `POST .../:id/check`.
+- **Library:** `functions/_lib/emailServices/providerAccounts.ts`.
+- **Tokens are write-only:**
+  - Before saving, a token is checked against Purelymail (`checkAccountCredit`). A token Purelymail rejects is not saved.
+  - It is stored encrypted: AES-256-GCM via webmail-kit `encryptSecret`, under the `MAIL_CREDENTIALS_KEY` secret, bound to `email_provider_accounts:<id>`.
+  - No response ever includes the token or its ciphertext. Only the last 4 characters come back (`api_token_hint`).
+  - Every change goes to `audit_log` (`entity_type = 'email_provider_account'`) without the token.
+  - With no `MAIL_CREDENTIALS_KEY`, adding an account is refused (503) and the page says why.
+- **Each service is tied to one account** through `email_services.provider_account_id`:
+  - It is chosen in "New Email Service". If only one active account exists, it is preselected.
+  - It can also be set on the service's Provider card (`PATCH /api/app/email-services/:id { providerAccountId }`, `setServiceProviderAccount`).
+  - Moving a service to another account is refused while it has live mailboxes at the current one. Those mailboxes exist only in that Purelymail account.
+- **Every provider call for a service** goes through `providerForService()`, which decrypts that account's token.
+  - A service with no account gets the honest placeholder, with a message saying to choose one. So does an account that is missing, disabled or undecryptable. Mailbox creation then fails without using a slot.
+  - `getEmailProvider(name, account?, message?)` no longer reads env.
+
+### 40.2 Mailbox logins (`mail_account_credentials`, webmail-kit)
+
+- **What it is:** for a Purelymail mailbox, ClientKeeper creates an **app password** (`createAppPassword`) under the service's hosting account. It stores it encrypted in webmail-kit's `mail_account_credentials`, keyed by the mailbox's `mail_accounts` row.
+- **What uses it:** the kit's send queue (`resolveAccountSmtpConfig`) and the IMAP inbox sync both use this one login.
+- **What it isn't:** an app password is not the mailbox password. The client's password is never stored anywhere and is unaffected.
+- **Module:** `functions/_lib/emailServices/mailboxLogins.ts` (`ensureMailboxLogin`).
+- **When it runs:**
+  - Automatically right after "Provision mailbox" succeeds.
+  - Automatically after "Fulfill manually", if the service has an account.
+  - On demand with **Create login** / **Rotate login** on an active mailbox row (`POST .../mailboxes/:mailboxId/login { rotate }`).
+  - If the automatic step fails, the mailbox still exists, and the UI says to use Create login.
+- **Rotate:** creates and stores the new password first, then revokes the old one (`deleteAppPassword`). If the revoke fails, that is logged (`revoke_login`) and reported, and the new login stays in place.
+- **Delete:** when a mailbox is confirmed deleted at the provider, its stored login is deleted in the same batch.
+- **Logging:** the provisioning log records `create_login` / `revoke_login` with the outcome and a label, never a password.
+- **Credential order everywhere:**
+  1. The stored login.
+  2. Otherwise the mailbox's `MAIL_SMTP_PROFILES_JSON` profile. This fallback keeps hand-configured mailboxes working, e.g. `sales@altasme.com` on Z.com.
+- **Where that order applies:**
+  - Webmail sending: kit `send.ts`.
+  - The identities list's SMTP status (`accountSmtpStatus`).
+  - The IMAP sync (`imapPollSync.ts`: `loadAccountCredential`, then `resolveImapConfig`).
+  - Client login (§37, `login.ts`). Client login only takes the server and login name from it. The password checked is always the one the client typed, so the stored app password does not open `/mail/client` (tested).
+
+### 40.3 webmail-kit changes (repo `altasme/webmail`, commit `1c71707`, both pins here)
+
+- **`src/credentials.ts`:**
+  - `generateCredentialsKey`, `encryptSecret`/`decryptSecret` (`v1:iv:ct`, context-bound).
+  - `accountCredentialStatement` (upsert).
+  - `describeAccountCredential` (no decryption).
+  - `loadAccountCredential`, `resolveAccountSmtpConfig`, `accountSmtpStatus`.
+- `mail_account_credentials` added to `schema/mail-schema.sql`.
+- `attemptSendJob` resolves the stored login first.
+- 3 new tests there.
+
+### 40.4 Schema
+
+The migration `docs/migrations/2026-12-09-purelymail-provider.sql` (one file with §39's changes) now also:
+- creates `email_provider_accounts` (unique `(provider, name)`) and `mail_account_credentials`;
+- adds `email_services.provider_account_id`.
+
+It was re-verified against a database built from the old schema: rows kept, no foreign-key violations, defaults applied, indexes rebuilt. The fixture carries the same definitions. **clienthub's `d1/schema.sql` still has to be updated to match** (this session can't write there).
+
+### 40.5 How this was tested
+
+- `npm test`: **212 pass, 1 skip** (the drift guard). New tests:
+  - `tests/emailServices/providerAccounts.test.ts` (10): token verified, encrypted, never listed or audited; refusals (no key, rejected token, taken name); per-service token selection, disabled and undecryptable accounts; account choice at creation and the move guard; login create/no-op/rotate/revoke-failure; no key / provider failure stores nothing; delete removes the login; IMAP reads with the stored login ahead of an env profile; check records its result.
+  - 2 adapter tests for `createAppPassword`/`deleteAppPassword`/`checkAccountCredit`.
+  - 1 client-login test: the stored login's server is used with the client's password, and the stored app password is refused.
+- Also clean: `tsc` (functions and app), lint, build, the mail-worker typecheck, and `wrangler deploy --dry-run`.
+- The new page, the account picker and the login buttons were checked in a browser with the API mocked, at 390 px and 1280 px: layout width equals the viewport, no console errors.
+- **Nothing ran against the real Purelymail API, and nothing was deployed.**
+
+### 40.6 Operator checklist (replaces §39.8 steps 2 and 4)
+
+1. Back up D1. Run `docs/migrations/2026-12-09-purelymail-provider.sql` against production **before** deploying. Mirror the new tables and columns into `clienthub/d1/schema.sql`.
+   - **Done 2026-12-10** on production `altaventures_db`, together with `2026-12-10-proposal-signature-override.sql`. Restore point: Time Travel bookmark `00000231-00000000-0000513d-999e513f4230f692e8d05f6907b673d4`. Both were first rehearsed on a full copy of the live rows: no row lost, `foreign_key_check` empty.
+   - **D1 gotcha:** `wrangler d1 execute --file` failed on the Purelymail migration with `FOREIGN KEY constraint failed` (rolled back cleanly). The file/import path ignores `PRAGMA defer_foreign_keys`. Sending the same SQL as one batch through the query path (`--command "$(cat file)"`, or the REST `/query` endpoint) works. Any later table rebuild of a referenced table needs the same route.
+   - `wrangler d1 export` refuses this database (FTS5 virtual table `mail_messages_fts`), so back up with Time Travel.
+   - Still to do: mirror the tables and columns into `clienthub/d1/schema.sql`.
+2. Generate one master key: 32 random bytes, base64. For example `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`, run on your own machine. Set it as the secret **`MAIL_CREDENTIALS_KEY`** on **both** the ClientKeeper Pages project and the mail worker, with the same value.
+   - Losing or changing it makes every stored token and login unreadable. They would have to be re-entered or re-created, so keep a copy somewhere safe.
+   - Never paste it in chat.
+   - **Done 2026-12-10:** set on the `clientkeeper` Pages project (production) and on `clientkeeper-mail-worker`.
+3. Deploy ClientKeeper and the mail worker.
+4. In ClientKeeper → Email Services → Hosting Accounts, add each Purelymail account with its API token (Purelymail → Account → API).
+5. Choose an account on each service (including every former Z.com service, which the migration has switched to Purelymail), then create mailboxes from ClientKeeper. Logins are created automatically. For mailboxes that already exist, use **Create login** on each row.
+6. `PURELYMAIL_API_TOKEN` is no longer read and can be deleted. Existing `MAIL_SMTP_PROFILES_JSON` entries keep working as the fallback. Remove a mailbox's entry once it has a stored login, if you like.
+7. DNS per client domain is unchanged from §39.8 step 3.
+
+---
+
+## 41. Proposals: accept without a signature (client paid directly) [2026-12-10]
+
+- **The request:** "for Leads, there should be an option for us to override unsigned proposal cuz some clients pay directly without signing."
+- **Where:** a "Paid Without Signing?" card on the proposal editor (`ProposalEditorPage.tsx`, `AcceptWithoutSignatureCard`). The Leads page and Lead Detail link to the editor.
+  - It appears on any published, unsigned proposal (status `published`, `sent` or `expired`). That covers standalone, lead-backed and client-backed proposals alike.
+  - **Owner/admin only**, enforced server-side.
+- **Route:** `POST /api/app/proposals/:id/accept-without-signature` `{ reason, createClient?, client? }`. A reason is required (e.g. "Paid ₱25,000 by GCash, ref …").
+- **What it does:**
+  - Sets `status = 'signed'`, so everything downstream treats the proposal as accepted.
+  - Records `signature_override_at/_by/_reason`.
+  - Writes `audit_log` (`proposal_accepted_without_signature`, reason included) and `client_activity` when a client exists.
+- **It is never a signature.** No `proposal_signatures` row is written. The editor shows an "Accepted Without Signature" card (who, when, why, "the client did not sign") instead of the Signature card, and the status badge reads "accepted, unsigned".
+- **The status is claimed first,** guarded on the status just read, so a real signature arriving at the same moment wins. If writing the rest fails, the claim is undone.
+- **Client record:**
+  - A standalone proposal always gets one, as when the prospect signs (§26). The details are prefilled from its prospect fields and can be edited.
+  - A lead's proposal gets one only when "Create a client from this lead now" stays ticked; the lead is then marked `converted`. With it unticked, only the proposal changes. Signing a lead's proposal still converts nothing (§26 unchanged); this option exists because paying makes them a client.
+  - An existing client with the same email (case-insensitive) is linked, not duplicated, and keeps its stored phone.
+  - A new client gets a project at `payment_received` with a `stage_history` row whose reason quotes the override.
+- **Republishing** (`publish.ts`) clears the override, like it clears a real acceptance.
+- **Schema:** `docs/migrations/2026-12-10-proposal-signature-override.sql` adds three nullable columns to `proposals`, plain `ADD COLUMN`. **Mirror them into `clienthub/d1/schema.sql`.** Until the migration runs, the editor still loads (GET and publish tolerate the missing columns), but the new action fails.
+- **Not checked:** the public proposal page on www.altasme.com (altaventureswebsite, not reachable from this session) sees an ordinary `signed` proposal with no signature row. Check that it renders sensibly before relying on it.
+- **How this was tested:**
+  - `tests/proposals/acceptWithoutSignature.test.ts` (3 tests) runs against SQLite with the real migration applied. The proposal tables are declared in the test, since their canonical schema is in clienthub. It covers: role and reason checks; standalone creates client and project; no signature row; detail shows who and why; republish clears it; email match links an existing client; a lead converts only when asked; drafts are refused.
+  - `npm test`: 215 pass, 1 skip. tsc, lint and build are clean.
+  - The card and the result were checked in a browser with the API mocked, at 390 px and 1280 px.

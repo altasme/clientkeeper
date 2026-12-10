@@ -8,10 +8,10 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "tsx --test tests/mail/*.test.ts tests/emailServices/*.test.ts tests/mailClient/*.test.ts tests/mailConnect/*.test.ts"
+    "test": "tsx --test tests/mail/*.test.ts tests/emailServices/*.test.ts tests/mailClient/*.test.ts tests/mailConnect/*.test.ts tests/proposals/*.test.ts"
   },
   "dependencies": {
-    "@altasme/webmail-kit": "github:altasme/webmail#af86870e4b7e795378b9cb4a5fca604583c4d783",
+    "@altasme/webmail-kit": "github:altasme/webmail#1c717071c63a7bbf232865561be87358f058aff1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^7.18.2"

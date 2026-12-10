@@ -5,12 +5,14 @@ import {
   updateProposalDraft,
   publishProposal,
   revokeProposal,
+  acceptProposalWithoutSignature,
   fetchQuestionnaires,
   type ProposalDetail,
   type ProposalStatus,
   type QuestionnaireListRow,
 } from "../lib/api";
 import RichTextEditor from "../components/RichTextEditor";
+import { useMe } from "../lib/MeContext";
 
 const STATUS_STYLES: Record<ProposalStatus, string> = {
   draft: "bg-ink/10 text-ink/60",
@@ -32,6 +34,9 @@ function Card({ title, children }: { title: string; children: React.ReactNode })
 }
 
 export default function ProposalEditorPage() {
+  const { staffUser } = useMe();
+  // Owner/admin only, matching the server (accept-without-signature.ts).
+  const canOverride = staffUser.role === "owner" || staffUser.role === "admin";
   // [2026-10-15] Flat route (/proposals/:proposalId) -- a proposal can
   // now belong to a client or a lead (CLAUDE.md §25), so there's no
   // single parent id to carry in the URL anymore. Which parent it has
@@ -239,7 +244,9 @@ export default function ProposalEditorPage() {
           onChange={(e) => setTitle(e.target.value)}
           className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent text-2xl font-bold text-brand-navy outline-none focus:border-ink/15 focus:bg-white"
         />
-        <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold uppercase tracking-wide ${STATUS_STYLES[proposal.status]}`}>{proposal.status}</span>
+        <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold uppercase tracking-wide ${STATUS_STYLES[proposal.status]}`}>
+          {proposal.status === "signed" && proposal.signatureOverride ? "accepted, unsigned" : proposal.status}
+        </span>
       </div>
 
       {error && <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
@@ -277,7 +284,21 @@ export default function ProposalEditorPage() {
           </Card>
         )}
 
-        {proposal.signature && (
+        {proposal.signatureOverride && proposal.status === "signed" && (
+          <Card title="Accepted Without Signature">
+            <p className="text-sm text-ink/70">
+              Marked accepted by <span className="font-semibold text-brand-navy">{proposal.signatureOverride.byName ?? "staff"}</span> on {new Date(proposal.signatureOverride.at).toLocaleString()}. The client did not sign.
+            </p>
+            <p className="mt-2 rounded-lg bg-paper-alt px-3 py-2 text-sm text-ink/80">Reason: {proposal.signatureOverride.reason}</p>
+            <p className="mt-2 text-xs text-amber-700">Publishing a revision below resets this, like it resets a signature.</p>
+          </Card>
+        )}
+
+        {(proposal.status === "published" || proposal.status === "sent" || proposal.status === "expired") && proposal.currentVersion > 0 && canOverride && (
+          <AcceptWithoutSignatureCard proposal={proposal} onDone={load} onError={setError} />
+        )}
+
+        {proposal.signature && !(proposal.signatureOverride && proposal.status === "signed") && (
           <Card title="Signature">
             <p className="text-sm text-ink/70">
               Signed by <span className="font-semibold text-brand-navy">{proposal.signature.signerName}</span>
@@ -439,5 +460,98 @@ export default function ProposalEditorPage() {
         </button>
       </div>
     </div>
+  );
+}
+
+// [2026-12-10] CLAUDE.md §41: some clients pay directly without signing.
+// Staff record that here, with a reason; it is never shown as a signature.
+function AcceptWithoutSignatureCard({ proposal, onDone, onError }: { proposal: ProposalDetail; onDone: () => void; onError: (msg: string | null) => void }) {
+  const standalone = !proposal.clientId && !proposal.leadId;
+  const fromLead = !proposal.clientId && Boolean(proposal.leadId);
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [createClient, setCreateClient] = useState(true);
+  const [fullName, setFullName] = useState(proposal.prospectFullName ?? proposal.lead?.fullName ?? "");
+  const [businessName, setBusinessName] = useState(proposal.prospectBusinessName ?? proposal.lead?.businessName ?? "");
+  const [email, setEmail] = useState(proposal.prospectEmail ?? proposal.lead?.email ?? "");
+  const [phone, setPhone] = useState(proposal.prospectPhone ?? proposal.lead?.phone ?? "");
+  const [busy, setBusy] = useState(false);
+  const makesClient = standalone || (fromLead && createClient);
+  const input = "mt-1 w-full min-w-0 rounded-lg border border-ink/15 px-3 py-2 text-sm outline-none focus:border-brand-blue";
+  const ready = reason.trim() && (!makesClient || (fullName.trim() && businessName.trim() && email.trim()));
+
+  const submit = async () => {
+    setBusy(true);
+    onError(null);
+    try {
+      await acceptProposalWithoutSignature(proposal.id, {
+        reason: reason.trim(),
+        createClient: fromLead ? createClient : undefined,
+        client: makesClient ? { fullName: fullName.trim(), businessName: businessName.trim(), email: email.trim(), phone: phone.trim() || undefined } : undefined,
+      });
+      setOpen(false);
+      onDone();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "Couldn't mark it accepted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Paid Without Signing?">
+      {!open ? (
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-sm text-ink/70">If the client paid directly without signing, mark this proposal accepted. It is recorded as unsigned, with your reason.</p>
+          <button type="button" onClick={() => setOpen(true)} className="shrink-0 rounded-full border border-ink/15 px-4 py-1.5 text-xs font-semibold text-brand-navy hover:border-brand-blue hover:text-brand-blue">
+            Accept Without Signature
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold text-ink/60">
+            Reason (required)
+            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={500} placeholder="e.g. Paid ₱25,000 directly by GCash on Dec 10, ref 1234" className={input} />
+          </label>
+          {fromLead && (
+            <label className="flex items-start gap-2 text-sm text-ink/80">
+              <input type="checkbox" className="mt-1" checked={createClient} onChange={(e) => setCreateClient(e.target.checked)} />
+              <span>Create a client from this lead now and mark the lead converted</span>
+            </label>
+          )}
+          {makesClient && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <p className="text-xs text-ink/50 sm:col-span-2">
+                {standalone ? "A client record is created from these details, as when the prospect signs." : "The new client record uses these details."} An existing client with the same email is linked instead.
+              </p>
+              <label className="block min-w-0 text-xs font-semibold text-ink/60">
+                Client name
+                <input value={fullName} onChange={(e) => setFullName(e.target.value)} className={input} />
+              </label>
+              <label className="block min-w-0 text-xs font-semibold text-ink/60">
+                Business name
+                <input value={businessName} onChange={(e) => setBusinessName(e.target.value)} className={input} />
+              </label>
+              <label className="block min-w-0 text-xs font-semibold text-ink/60">
+                Email
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={input} />
+              </label>
+              <label className="block min-w-0 text-xs font-semibold text-ink/60">
+                Phone (optional)
+                <input value={phone} onChange={(e) => setPhone(e.target.value)} className={input} />
+              </label>
+            </div>
+          )}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <button type="button" onClick={() => setOpen(false)} className="rounded-full px-4 py-1.5 text-xs font-semibold text-ink/60 hover:bg-paper-alt">
+              Cancel
+            </button>
+            <button type="button" disabled={!ready || busy} onClick={submit} className="rounded-full bg-brand-blue px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0b57cc] disabled:opacity-50">
+              {busy ? "Saving…" : "Mark Accepted"}
+            </button>
+          </div>
+        </div>
+      )}
+    </Card>
   );
 }
