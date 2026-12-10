@@ -96,7 +96,7 @@ function buildOffscreenElement(data: ReceiptPdfInput): HTMLDivElement {
     ${data.projectDescription ? `<p style="font-size:11px;color:#5b6479;margin:0 0 20px;">${esc(data.projectDescription)}</p>` : ""}
 
     <p style="font-size:10px;color:#8b93a8;margin-top:24px;border-top:1px solid #d8dce6;padding-top:12px;">
-      Issued ${esc(data.issuedAtLabel)} by Altaventures.
+      Issued ${esc(data.issuedAtLabel)} by Altaventures Business Development Services.
     </p>
   `;
   return el;
