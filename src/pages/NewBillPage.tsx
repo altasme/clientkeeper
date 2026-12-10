@@ -189,9 +189,7 @@ export default function NewBillPage() {
 
   const total = validLineItems.reduce((sum, item) => sum + item.amount, 0);
 
-  const GANAP_MINIMUM_AMOUNT_PHP = 200;
-  const belowMinimum = validLineItems.length > 0 && total < GANAP_MINIMUM_AMOUNT_PHP;
-  const canSubmit = recipientName.trim() && validLineItems.length > 0 && !belowMinimum;
+  const canSubmit = recipientName.trim() && validLineItems.length > 0;
 
   const handleSubmit = async () => {
     setError(null);
@@ -309,7 +307,7 @@ export default function NewBillPage() {
             <label className={labelClass}>Recipient Email (optional)</label>
             <input type="email" value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} className={`mt-1 ${inputClass}`} />
             <p className="mt-1 text-[11px] text-ink/40">
-              {selectedClient ? "Defaults to this client's account email. Change it to bill a different contact." : "Not required — the link works without one, but it's needed for ganap.net's receipt if you have it."}
+              {selectedClient ? "Defaults to this client's account email. Change it to bill a different contact." : "Not required — the link works without one, but it's the default address Acknowledgment Receipts get emailed to if you have it."}
             </p>
           </div>
 
@@ -360,9 +358,6 @@ export default function NewBillPage() {
             <p className="text-sm font-bold text-brand-navy">Total Amount Payable</p>
             <p className="text-lg font-extrabold text-brand-navy">{formatMoney(total)}</p>
           </div>
-          {belowMinimum && (
-            <p className="text-xs text-red-600">The total must be at least ₱{GANAP_MINIMUM_AMOUNT_PHP} (ganap.net's payment minimum).</p>
-          )}
 
           <div>
             <label className={labelClass}>Expires After (days)</label>
