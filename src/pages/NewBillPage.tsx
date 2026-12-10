@@ -10,9 +10,8 @@ const inputClass = "w-full rounded-lg border border-ink/15 px-3 py-2 text-sm out
 const rowInputClass = "rounded-lg border border-ink/15 px-3 py-2 text-sm outline-none focus:border-brand-blue";
 const labelClass = "block text-xs font-semibold uppercase tracking-wide text-ink/50";
 
-// Mirrors clienthub's BillPage.tsx — reproduced verbatim, not guessed at,
-// since it's a tax id (see that file's own note on the double dash).
-const ALTAVENTURES_TIN = "717-659--00000";
+// Mirrors clienthub's BillPage.tsx. Confirmed directly by the operator, 2026-12-10.
+const ALTAVENTURES_TIN = "717-659-007-000";
 
 interface LineItemRow {
   description: string;
@@ -79,7 +78,7 @@ function BillPreview({
       <div className="mt-5 grid gap-3 border-y border-ink/10 py-4 text-xs sm:grid-cols-2">
         <div>
           <p className="font-semibold uppercase tracking-wide text-ink/40">From</p>
-          <p className="mt-1 font-semibold text-brand-navy">Altaventures</p>
+          <p className="mt-1 font-semibold text-brand-navy">Altaventures Business Development Services</p>
           <p className="text-ink/50">TIN: {ALTAVENTURES_TIN}</p>
         </div>
         <div>
