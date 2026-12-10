@@ -1,12 +1,21 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { fetchBills, type BillListRow, type BillStatus } from "../lib/api";
+import { fetchBills, type BillListRow, type DerivedBillStatus } from "../lib/api";
 
-const STATUS_STYLES: Record<BillStatus, string> = {
+const STATUS_STYLES: Record<DerivedBillStatus, string> = {
   pending: "bg-amber-100 text-amber-700",
+  partially_paid: "bg-blue-100 text-blue-700",
   paid: "bg-green-100 text-green-700",
   expired: "bg-ink/10 text-ink/60",
   cancelled: "bg-red-100 text-red-700",
+};
+
+const STATUS_LABELS: Record<DerivedBillStatus, string> = {
+  pending: "pending",
+  partially_paid: "partially paid",
+  paid: "paid",
+  expired: "expired",
+  cancelled: "cancelled",
 };
 
 const MONEY_FORMATTER = new Intl.NumberFormat("en-US");
@@ -30,7 +39,7 @@ export default function BillingPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  const visibleBills = status ? bills.filter((b) => b.status === status) : bills;
+  const visibleBills = status ? bills.filter((b) => b.derivedStatus === status) : bills;
 
   const copyLink = (bill: BillListRow) => {
     const url = `https://account.altasme.com/bill/${bill.token}`;
@@ -61,6 +70,7 @@ export default function BillingPage() {
         >
           <option value="">All statuses</option>
           <option value="pending">Pending</option>
+          <option value="partially_paid">Partially Paid</option>
           <option value="paid">Paid</option>
           <option value="expired">Expired</option>
           <option value="cancelled">Cancelled</option>
@@ -92,9 +102,12 @@ export default function BillingPage() {
                 </td>
                 <td className="px-4 py-3 text-ink/70">{bill.recipientName}</td>
                 <td className="px-4 py-3 capitalize text-ink/70">{bill.clientType}</td>
-                <td className="px-4 py-3 font-semibold text-brand-navy">{formatMoney(bill.totalAmount)}</td>
+                <td className="px-4 py-3 font-semibold text-brand-navy">
+                  {formatMoney(bill.totalAmount)}
+                  {bill.derivedStatus === "partially_paid" && <span className="ml-1 text-xs font-normal text-ink/40">({formatMoney(bill.amountCollected)} collected)</span>}
+                </td>
                 <td className="px-4 py-3">
-                  <span className={`rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${STATUS_STYLES[bill.status]}`}>{bill.status}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-xs font-semibold capitalize ${STATUS_STYLES[bill.derivedStatus]}`}>{STATUS_LABELS[bill.derivedStatus]}</span>
                 </td>
                 <td className="px-4 py-3 text-ink/50">{new Date(bill.expiresAt).toLocaleDateString()}</td>
                 <td className="px-4 py-3">
