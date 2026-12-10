@@ -222,7 +222,7 @@ function SplitMilestoneForm({ billId, milestone, onDone }: { billId: string; mil
           />
         </div>
       </div>
-      <p className="mt-1 text-[11px] text-ink/40">"{milestone.label}" will keep the remaining {splitAmount && amount > 0 ? formatMoney(milestone.amountDue - amount) : "—"}.</p>
+      <p className="mt-1 text-[11px] text-ink/40">"{milestone.label}" will keep the remaining {formatMoney(splitAmount && amount > 0 ? milestone.amountDue - amount : milestone.amountDue)}.</p>
       {error && <p className="mt-2 text-xs text-red-600">{error}</p>}
       <div className="mt-2 flex gap-2">
         <button

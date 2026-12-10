@@ -307,7 +307,7 @@ export default function NewBillPage() {
             <label className={labelClass}>Recipient Email (optional)</label>
             <input type="email" value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} className={`mt-1 ${inputClass}`} />
             <p className="mt-1 text-[11px] text-ink/40">
-              {selectedClient ? "Defaults to this client's account email. Change it to bill a different contact." : "Not required — the link works without one, but it's the default address Acknowledgment Receipts get emailed to if you have it."}
+              {selectedClient ? "Defaults to this client's account email. Change it to bill a different contact." : "Not required. The link works without one, but it's the default address Acknowledgment Receipts get emailed to if you have it."}
             </p>
           </div>
 
