@@ -10,8 +10,8 @@
 -- 4. email_mailboxes rebuilt: inbound_source CHECK gains 'imap_poll_sync'
 --    (new default).
 -- SQLite can't alter a CHECK in place, so 3 and 4 create the new table,
--- copy every row, drop the old one and rename. No data changes; existing
--- 'zcom' rows stay 'zcom'.
+-- copy every row, drop the old one and rename. Step 5 then moves existing
+-- Z.com records to Purelymail.
 --
 -- CANONICAL COPY: clienthub's d1/schema.sql. This session could not write to
 -- clienthub, so the four CREATE TABLE statements below (and their indexes)
@@ -25,10 +25,11 @@
 -- lets the referenced tables be swapped inside one transaction; children
 -- keep referencing the names email_services / email_mailboxes.
 --
--- Optional, afterwards, only if every existing service really moved to
--- Purelymail (check first: SELECT id, provider FROM email_services;):
---   UPDATE email_services SET provider = 'purelymail' WHERE provider = 'zcom';
---   UPDATE email_mailboxes SET inbound_source = 'imap_poll_sync' WHERE inbound_source = 'zcom_poll_sync';
+-- 5. Every existing 'zcom' service becomes 'purelymail', and every
+--    'zcom_poll_sync' mailbox becomes 'imap_poll_sync' (the operator's
+--    decision, 2026-12-10: all clients move to Purelymail). Each moved
+--    service then needs a hosting account chosen in ClientKeeper, and each
+--    existing mailbox a login (Create login), before it can send or sync.
 
 PRAGMA defer_foreign_keys = true;
 
@@ -225,5 +226,9 @@ CREATE INDEX IF NOT EXISTS idx_email_mailboxes_domain_id ON email_mailboxes(doma
 CREATE INDEX IF NOT EXISTS idx_email_mailboxes_mail_account_id ON email_mailboxes(mail_account_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_mailboxes_live_address ON email_mailboxes(address) WHERE status NOT IN ('deleted', 'discarded');
 CREATE UNIQUE INDEX IF NOT EXISTS idx_email_mailboxes_live_primary ON email_mailboxes(service_id) WHERE is_primary = 1 AND status NOT IN ('failed', 'deleted', 'discarded');
+
+-- 5. All existing services move to Purelymail.
+UPDATE email_services SET provider = 'purelymail' WHERE provider = 'zcom';
+UPDATE email_mailboxes SET inbound_source = 'imap_poll_sync' WHERE inbound_source = 'zcom_poll_sync';
 
 PRAGMA defer_foreign_keys = false;

@@ -1518,7 +1518,7 @@ Read-only by construction: CAPABILITY → AUTHENTICATE PLAIN (or quoted LOGIN, A
 3. Per client domain: add it in Purelymail, then publish Purelymail's DNS records in Cloudflare. Existing MX/SPF for the domain must be replaced.
 4. Per mailbox: create it from ClientKeeper (or by hand in Purelymail + "Fulfill manually"), then add its login to `MAIL_SMTP_PROFILES_JSON` on **both** the mail worker and the Pages project under the key ClientKeeper shows (`{"host":"smtp.purelymail.com","port":465,"security":"tls","username":"<address>","password":"…"}`), and redeploy both.
 5. `sales@altasme.com` and `mail-worker/wrangler.toml`'s `MAIL_SMTP_HOST` still point at Z.com. That's staff mail, untouched here; move it when that mailbox itself moves.
-6. Existing `zcom` services (if any) keep working as manual records. Switch them over with the optional `UPDATE`s at the bottom of the migration file once they really live at Purelymail.
+6. ~~Existing `zcom` services keep working as manual records~~ **Changed 2026-12-10 (operator: "switch them all to purelymail"):** the migration now moves every existing `zcom` service to `purelymail` and every `zcom_poll_sync` mailbox to `imap_poll_sync` (its step 5). Each moved service then needs a hosting account and each existing mailbox a login (§40.6 step 5).
 7. Watch the first `message_sync` log rows and the first real API errors (39.2's unverified error codes).
 
 ---
@@ -1613,6 +1613,34 @@ It was re-verified against a database built from the old schema: rows kept, no f
    - Never paste it in chat.
 3. Deploy ClientKeeper and the mail worker.
 4. In ClientKeeper → Email Services → Hosting Accounts, add each Purelymail account with its API token (Purelymail → Account → API).
-5. Choose an account on each service, then create mailboxes from ClientKeeper. Logins are created automatically. For mailboxes that already exist, use **Create login** on each row.
+5. Choose an account on each service (including every former Z.com service, which the migration has switched to Purelymail), then create mailboxes from ClientKeeper. Logins are created automatically. For mailboxes that already exist, use **Create login** on each row.
 6. `PURELYMAIL_API_TOKEN` is no longer read and can be deleted. Existing `MAIL_SMTP_PROFILES_JSON` entries keep working as the fallback. Remove a mailbox's entry once it has a stored login, if you like.
 7. DNS per client domain is unchanged from §39.8 step 3.
+
+---
+
+## 41. Proposals: accept without a signature (client paid directly) [2026-12-10]
+
+- **The request:** "for Leads, there should be an option for us to override unsigned proposal cuz some clients pay directly without signing."
+- **Where:** a "Paid Without Signing?" card on the proposal editor (`ProposalEditorPage.tsx`, `AcceptWithoutSignatureCard`). The Leads page and Lead Detail link to the editor.
+  - It appears on any published, unsigned proposal (status `published`, `sent` or `expired`). That covers standalone, lead-backed and client-backed proposals alike.
+  - **Owner/admin only**, enforced server-side.
+- **Route:** `POST /api/app/proposals/:id/accept-without-signature` `{ reason, createClient?, client? }`. A reason is required (e.g. "Paid ₱25,000 by GCash, ref …").
+- **What it does:**
+  - Sets `status = 'signed'`, so everything downstream treats the proposal as accepted.
+  - Records `signature_override_at/_by/_reason`.
+  - Writes `audit_log` (`proposal_accepted_without_signature`, reason included) and `client_activity` when a client exists.
+- **It is never a signature.** No `proposal_signatures` row is written. The editor shows an "Accepted Without Signature" card (who, when, why, "the client did not sign") instead of the Signature card, and the status badge reads "accepted, unsigned".
+- **The status is claimed first,** guarded on the status just read, so a real signature arriving at the same moment wins. If writing the rest fails, the claim is undone.
+- **Client record:**
+  - A standalone proposal always gets one, as when the prospect signs (§26). The details are prefilled from its prospect fields and can be edited.
+  - A lead's proposal gets one only when "Create a client from this lead now" stays ticked; the lead is then marked `converted`. With it unticked, only the proposal changes. Signing a lead's proposal still converts nothing (§26 unchanged); this option exists because paying makes them a client.
+  - An existing client with the same email (case-insensitive) is linked, not duplicated, and keeps its stored phone.
+  - A new client gets a project at `payment_received` with a `stage_history` row whose reason quotes the override.
+- **Republishing** (`publish.ts`) clears the override, like it clears a real acceptance.
+- **Schema:** `docs/migrations/2026-12-10-proposal-signature-override.sql` adds three nullable columns to `proposals`, plain `ADD COLUMN`. **Mirror them into `clienthub/d1/schema.sql`.** Until the migration runs, the editor still loads (GET and publish tolerate the missing columns), but the new action fails.
+- **Not checked:** the public proposal page on www.altasme.com (altaventureswebsite, not reachable from this session) sees an ordinary `signed` proposal with no signature row. Check that it renders sensibly before relying on it.
+- **How this was tested:**
+  - `tests/proposals/acceptWithoutSignature.test.ts` (3 tests) runs against SQLite with the real migration applied. The proposal tables are declared in the test, since their canonical schema is in clienthub. It covers: role and reason checks; standalone creates client and project; no signature row; detail shows who and why; republish clears it; email match links an existing client; a lead converts only when asked; drafts are refused.
+  - `npm test`: 215 pass, 1 skip. tsc, lint and build are clean.
+  - The card and the result were checked in a browser with the API mocked, at 390 px and 1280 px.

@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "test": "tsx --test tests/mail/*.test.ts tests/emailServices/*.test.ts tests/mailClient/*.test.ts tests/mailConnect/*.test.ts"
+    "test": "tsx --test tests/mail/*.test.ts tests/emailServices/*.test.ts tests/mailClient/*.test.ts tests/mailConnect/*.test.ts tests/proposals/*.test.ts"
   },
   "dependencies": {
     "@altasme/webmail-kit": "github:altasme/webmail#1c717071c63a7bbf232865561be87358f058aff1",
