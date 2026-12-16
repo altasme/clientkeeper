@@ -10,9 +10,8 @@ const inputClass = "w-full rounded-lg border border-ink/15 px-3 py-2 text-sm out
 const rowInputClass = "rounded-lg border border-ink/15 px-3 py-2 text-sm outline-none focus:border-brand-blue";
 const labelClass = "block text-xs font-semibold uppercase tracking-wide text-ink/50";
 
-// Mirrors clienthub's BillPage.tsx — reproduced verbatim, not guessed at,
-// since it's a tax id (see that file's own note on the double dash).
-const ALTAVENTURES_TIN = "717-659--00000";
+// Mirrors clienthub's BillPage.tsx. Confirmed directly by the operator, 2026-12-10.
+const ALTAVENTURES_TIN = "717-659-007-000";
 
 interface LineItemRow {
   description: string;
@@ -79,7 +78,7 @@ function BillPreview({
       <div className="mt-5 grid gap-3 border-y border-ink/10 py-4 text-xs sm:grid-cols-2">
         <div>
           <p className="font-semibold uppercase tracking-wide text-ink/40">From</p>
-          <p className="mt-1 font-semibold text-brand-navy">Altaventures</p>
+          <p className="mt-1 font-semibold text-brand-navy">Altaventures Business Development Services</p>
           <p className="text-ink/50">TIN: {ALTAVENTURES_TIN}</p>
         </div>
         <div>
@@ -189,9 +188,7 @@ export default function NewBillPage() {
 
   const total = validLineItems.reduce((sum, item) => sum + item.amount, 0);
 
-  const GANAP_MINIMUM_AMOUNT_PHP = 200;
-  const belowMinimum = validLineItems.length > 0 && total < GANAP_MINIMUM_AMOUNT_PHP;
-  const canSubmit = recipientName.trim() && validLineItems.length > 0 && !belowMinimum;
+  const canSubmit = recipientName.trim() && validLineItems.length > 0;
 
   const handleSubmit = async () => {
     setError(null);
@@ -309,7 +306,7 @@ export default function NewBillPage() {
             <label className={labelClass}>Recipient Email (optional)</label>
             <input type="email" value={recipientEmail} onChange={(e) => setRecipientEmail(e.target.value)} className={`mt-1 ${inputClass}`} />
             <p className="mt-1 text-[11px] text-ink/40">
-              {selectedClient ? "Defaults to this client's account email. Change it to bill a different contact." : "Not required — the link works without one, but it's needed for ganap.net's receipt if you have it."}
+              {selectedClient ? "Defaults to this client's account email. Change it to bill a different contact." : "Not required. The link works without one, but it's the default address Acknowledgment Receipts get emailed to if you have it."}
             </p>
           </div>
 
@@ -360,9 +357,6 @@ export default function NewBillPage() {
             <p className="text-sm font-bold text-brand-navy">Total Amount Payable</p>
             <p className="text-lg font-extrabold text-brand-navy">{formatMoney(total)}</p>
           </div>
-          {belowMinimum && (
-            <p className="text-xs text-red-600">The total must be at least ₱{GANAP_MINIMUM_AMOUNT_PHP} (ganap.net's payment minimum).</p>
-          )}
 
           <div>
             <label className={labelClass}>Expires After (days)</label>

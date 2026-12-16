@@ -766,7 +766,12 @@ export function fetchPayments(): Promise<PaymentRow[]> {
 // Bills (Bill of Service)
 
 export type BillStatus = "pending" | "paid" | "expired" | "cancelled";
+// "partially_paid" only ever appears as a DERIVED status (see clienthub's
+// d1/schema.sql comment on bill_milestones) — it's never a real value of
+// the `status` column itself.
+export type DerivedBillStatus = BillStatus | "partially_paid";
 export type ClientType = "individual" | "corporate";
+export type PaymentMethod = "gcash" | "bank_transfer" | "cash" | "other";
 
 export interface BillListRow {
   id: string;
@@ -776,7 +781,9 @@ export interface BillListRow {
   recipientName: string;
   currency: string;
   totalAmount: number;
+  amountCollected: number;
   status: BillStatus;
+  derivedStatus: DerivedBillStatus;
   issueDate: string;
   expiresAt: string;
   createdAt: string;
@@ -792,6 +799,44 @@ export function fetchBills(): Promise<BillListRow[]> {
 export interface BillLineItem {
   description: string;
   amount: number;
+}
+
+export interface BillMilestone {
+  id: string;
+  label: string;
+  amountDue: number;
+  sortOrder: number;
+  status: "pending" | "paid";
+  paymentMethod: PaymentMethod | null;
+  paymentMethodLabel: string | null;
+  paymentReference: string | null;
+  paidAt: string | null;
+  markedPaidByName: string | null;
+  receiptId: string | null;
+  receiptNumber: string | null;
+}
+
+export interface BillReceipt {
+  id: string;
+  receiptNumber: string;
+  milestoneId: string;
+  status: "issued" | "voided";
+  amount: number;
+  currency: string;
+  paymentDate: string;
+  paymentMethod: PaymentMethod;
+  paymentMethodLabel: string;
+  paymentReference: string | null;
+  clientNameSnapshot: string;
+  clientContactPersonSnapshot: string | null;
+  billNumberSnapshot: string;
+  projectDescriptionSnapshot: string | null;
+  remainingBalanceAfter: number;
+  issuedAt: string;
+  issuedByName: string | null;
+  voidedAt: string | null;
+  voidReason: string | null;
+  voidedByName: string | null;
 }
 
 export interface BillDetail {
@@ -810,18 +855,50 @@ export interface BillDetail {
   scopeDescription: string | null;
   currency: string;
   totalAmount: number;
+  amountCollected: number;
+  outstandingBalance: number;
   validityDays: number;
   issueDate: string;
   expiresAt: string;
   status: BillStatus;
+  derivedStatus: DerivedBillStatus;
   notes: string | null;
   paidAt: string | null;
   createdAt: string;
   lineItems: BillLineItem[];
+  milestones: BillMilestone[];
+  receipts: BillReceipt[];
 }
 
 export function fetchBillDetail(id: string): Promise<BillDetail> {
   return apiFetch(`/api/app/bills/${id}`);
+}
+
+export function splitBillMilestone(
+  billId: string,
+  milestoneId: string,
+  fields: { splitAmount: number; newLabel: string; originalLabel?: string }
+): Promise<{ ok: true }> {
+  return apiFetch(`/api/app/bills/${billId}/milestones/${milestoneId}/split`, { method: "POST", body: JSON.stringify(fields) });
+}
+
+export function markBillMilestonePaid(
+  billId: string,
+  milestoneId: string,
+  // paymentReference is the transaction reference shown on the receipt
+  // itself (a GCash/bank ref #); note is internal-only staff context that
+  // goes into the audit trail, never the client-facing receipt.
+  fields: { paymentDate: string; paymentMethod: PaymentMethod; paymentReference?: string; note?: string }
+): Promise<{ ok: true; receiptNumber: string }> {
+  return apiFetch(`/api/app/bills/${billId}/milestones/${milestoneId}/mark-paid`, { method: "POST", body: JSON.stringify(fields) });
+}
+
+export function markBillMilestoneUnpaid(billId: string, milestoneId: string, fields: { reason: string }): Promise<{ ok: true }> {
+  return apiFetch(`/api/app/bills/${billId}/milestones/${milestoneId}/mark-unpaid`, { method: "POST", body: JSON.stringify(fields) });
+}
+
+export function resendBillReceipt(billId: string, receiptId: string, fields: { email: string; pdfBase64: string }): Promise<{ ok: true }> {
+  return apiFetch(`/api/app/bills/${billId}/receipts/${receiptId}/resend`, { method: "POST", body: JSON.stringify(fields) });
 }
 
 export function createBill(fields: {
@@ -841,31 +918,6 @@ export function createBill(fields: {
 
 export function cancelBill(id: string): Promise<{ ok: true }> {
   return apiFetch(`/api/app/bills/${id}/cancel`, { method: "POST" });
-}
-
-export interface ReconcileBillResult {
-  reconciled: boolean;
-  billStatus: string;
-  ganapStatus?: string;
-  webhookDelivered?: boolean | null;
-  webhookLastResponse?: string | null;
-  message?: string;
-  error?: string;
-}
-
-// Deliberately NOT apiFetch() — this hits clienthub's domain directly,
-// cross-origin, since ClientKeeper holds no ganap.net credentials of its
-// own (this app's isolation-by-design, see CLAUDE.md §0) and the actual
-// status-check call can only happen where those credentials live. No
-// cookies needed: the bill's own token is the endpoint's only gate, same
-// as the public bill page itself.
-export async function reconcileBillPayment(token: string): Promise<ReconcileBillResult> {
-  const res = await fetch(`https://account.altasme.com/api/public/bill/${token}/reconcile`, {
-    method: "POST",
-  });
-  const data = (await res.json().catch(() => ({}))) as ReconcileBillResult;
-  if (!res.ok) throw new Error(data.error || "Couldn't check payment status.");
-  return data;
 }
 
 // ---------------------------------------------------------------------------

@@ -1472,26 +1472,48 @@ All scratch files (wrangler config, `.dev.vars`, the local D1, the scripts) were
 
 ---
 
-## 39. Purelymail replaces Z.com: a real provider adapter and IMAP inbound sync [2026-12-09]
+## 39. Bill of Service: ganap.net removed, manual GCash/bank-transfer payments, milestones, Acknowledgment Receipts [2026-12-10]
+
+The ClientKeeper half of the same round documented in clienthub's CLAUDE.md §34 — read that section first for the schema and public-page side. This app owns the staff-facing actions: marking a milestone paid (which issues its receipt), reversing one, splitting a milestone, and resending a receipt.
+
+**`functions/api/app/bills/index.ts`**: the ganap.net ₱200 minimum check is gone (no payment gateway enforces a floor anymore — a manual GCash/bank transfer has none). Creating a bill now also creates one default `bill_milestones` row for the bill's full total ("Full Payment"), so every bill — old and new alike — is a milestone bill with no branching in application code.
+
+**New shared helper, `functions/_lib/billReceipts.ts`**: `generateReceiptNumber()` (mirrors `generateBillNumber`'s own `{prefix}-{Manila year}-{seq}` scheme, `ALTAV-AR-...`), the `gcash`/`bank_transfer`/`cash`/`other` payment-method vocabulary, and `deriveBillStatus()` — the one place both the bill list and detail endpoints compute "partially paid" from, so the two can't disagree (see clienthub's schema comment for why that's never a stored column value).
+
+**Three new milestone endpoints, all under `/api/app/bills/:id/milestones/:milestoneId/...`, any staff role** (same posture as the existing create/cancel endpoints — no owner/admin-only gate):
+- **`split.ts`**: staff can generate a milestone on a bill after it's created, implemented as splitting one PENDING milestone into two smaller ones — never adding net-new money, so `sum(milestones) === bills.total_amount` holds trivially forever. A paid milestone can't be split.
+- **`mark-paid.ts`**: the real payment confirmation. Validates a `YYYY-MM-DD` date and one of the four payment methods, computes `remaining_balance_after` from every other already-paid milestone, generates the receipt number, and in one `db.batch()`: flips the milestone to paid, inserts the receipt, and flips the bill itself to `paid` only if this was the last pending milestone (checked via a subquery that explicitly excludes this milestone's own id, so it's correct regardless of statement-execution order within the batch, not dependent on it). `paymentReference` is the client-facing transaction reference (shown on the receipt); an optional `note` goes only into the audit trail, never the receipt.
+- **`mark-unpaid.ts`**: the correction action, reason required. Voids the milestone's issued receipt (never deletes it — stays on record with who/when/why) and reverts the bill to `pending` if marking this unpaid is what un-qualifies it from being fully paid.
+
+**`receipts/[receiptId]/resend.ts`**: the admin "Resend Receipt via Email" action — the PDF is generated in the admin's own browser (ClientKeeper's copy of `src/lib/receiptPdf.ts`, hand-synced from clienthub's identical file, same convention already used for `.proposal-content`) and posted here as base64; this endpoint just emails it via Resend. `functions/_lib/email.ts`'s `sendEmail()` gained the same optional `attachments` param as clienthub's copy.
+
+**`cancel.ts` gained a new guard**: a bill with any paid milestone can no longer be cancelled outright, even though `bills.status` is still technically `pending` (not every milestone paid yet) — cancelling would misrepresent money that's already genuinely changed hands. Reverse the paid milestone first if that's really what's needed.
+
+**`BillDetailPage.tsx`**: the old "Check Payment Status" button and `reconcileBillPayment()` are gone. New Payment Milestones card (per-row Mark as Paid / Mark as Unpaid / Split, each an inline form matching this app's existing `OverrideControl`-style pattern rather than a modal) and Acknowledgment Receipts card (PDF/Image/Resend per issued receipt, voided ones shown with their reason). `BillingPage.tsx`'s status filter/badge now reads the derived status, including a "Partially Paid" option, and shows the amount collected alongside the total for a partially-paid bill.
+
+**How this was tested:** `npm run build`, `npm run lint`, `npx tsc -p functions/tsconfig.json --noEmit` all clean; the existing 188-test suite still passes 188/188 (nothing in this round touches anything it exercises). Live, end to end, against a shared local D1 with clienthub (two `wrangler pages dev` processes on matching `--persist-to`, the schema applied fresh, a staff user seeded directly, a hand-minted `ck_session` cookie replicating `_lib/session.ts`'s exact HMAC algorithm). Exercised via curl: created a ₱5,000 bill (confirmed no ₱200-floor rejection, and the default "Full Payment" milestone auto-created); split it into a ₱3,000/₱2,000 pair, confirming the invariant holds; marked the ₱3,000 milestone paid via GCash, confirming receipt `ALTAV-AR-2026-001` issued with the correct `remainingBalanceAfter` (2000); confirmed the public bill page (clienthub) reflects the same milestones/receipt with no internal fields leaked; confirmed a receipt id can't be fetched under the wrong bill's token (404); confirmed both the self-service and admin resend-email endpoints correctly reach the real Resend API and fail gracefully against a deliberately-fake key (confirmed via request duration and the 502 vs. 400 distinction, not just the error message); confirmed cancel is correctly blocked once a milestone is paid; marked the milestone unpaid, confirming the receipt flips to `voided` with reason/voided-by/voided-at while staying on record, the bill reverts to `pending`, and `amountCollected` drops back to 0; re-marked it paid, confirming a brand-new receipt (`ALTAV-AR-2026-002`) is issued — proving the partial unique index allows a reissue after a void, not just blocking a true duplicate; paid the second milestone too, confirming the bill flips to fully `paid` with the correct `paidAt`, and receipt numbering continued correctly to `...-003`; confirmed an already-paid milestone can't be marked paid again, and a fully-paid bill can't be cancelled. A full Playwright pass against the real rendered `BillDetailPage.tsx` confirmed the Payment Milestones and Acknowledgment Receipts cards render exactly as expected (both milestones with payment method/date/staff/receipt number, PAID badges, Mark as Unpaid actions, and all three receipts including the voided one with its reason), with zero console errors. All scratch tooling (`wrangler.toml`/`.dev.vars`, the shared local D1 persist directory, the cookie-minting script, a scratch `playwright-core` install) removed afterward; confirmed via `git status`/`git diff package.json` that only the intended files changed.
+
+**Known open items:** same as clienthub's CLAUDE.md §34 — the schema migration still needs its one-time production D1 deploy, and real Resend delivery (an actual email arriving, PDF opening correctly) hasn't been exercised with a real API key from this sandbox.
+## 40. Purelymail replaces Z.com: a real provider adapter and IMAP inbound sync [2026-12-09]
 
 The operator's decision, verbatim: *"We're changing from z.com to purelymail as purelymail has an API unline z.com"*, then *"go with IMAP"* for inbound.
 
-### 39.1 What Purelymail's API does and doesn't cover
+### 40.1 What Purelymail's API does and doesn't cover
 
 Read from the spec (`https://news.purelymail.com/api/swagger-spec.js`, 2026-12-09). Every call is `POST https://purelymail.com/api/v0/<name>` with a JSON body and header `Purelymail-Api-Token`; success is `{ "result": … }`, failure `{ "code", "message" }`. Endpoints: users (`createUser` takes local part + `domainName`; `deleteUser`/`getUser`/`modifyUser` take the full address; `listUser` returns addresses), password-reset methods, routing rules, domains (`addDomain`, `getOwnershipCode`, `listDomains` with a per-domain MX/SPF/DKIM/DMARC pass/fail summary, `updateDomainSettings` incl. `recheckDns`, `deleteDomain`), app passwords, account credit. **No endpoint reads messages.** Mail is reachable only over IMAP (`imap.purelymail.com:993`), POP or SMTP (`smtp.purelymail.com:465/587`). Purelymail has one account-wide pool, no per-client "service".
 
-### 39.2 Adapter (`functions/_lib/emailServices/provider/purelymail.ts`)
+### 40.2 Adapter (`functions/_lib/emailServices/provider/purelymail.ts`)
 
 - `ProviderName` is now `"zcom" | "purelymail"`; `getEmailProvider("purelymail", env)` returns `PurelymailProvider` only when the `PURELYMAIL_API_TOKEN` secret is set, else the honest placeholder. `"zcom"` stays as a legacy name that always resolves to the placeholder. `DEFAULT_PROVIDER = "purelymail"`: `createService` writes it. Routes now pass `env` to `getEmailProvider` (`EmailEnv extends ProviderEnv`).
 - Mapping: `createMailbox` → `createUser` (`enablePasswordReset: false`, `sendWelcomeEmail: false`); `deleteMailbox`/`changeMailboxPassword`/`getMailboxDetails` → `deleteUser`/`modifyUser`/`getUser` by full address; `listMailboxes` → `listUser` filtered to the domain; `listDomains`/`getServiceDetails` → `listDomains`; `configureForwarding` → `createRoutingRule` for exactly that user (keepCopy adds the address itself as a target); `getUsage` → mailbox count only (no storage figures in the API). `providerMailboxId` = the full address; `providerServiceId` = null. The three message methods return `not_supported`.
 - Outcomes: a structured refusal is `not_performed`; a network error, 5xx or unparseable answer is `unknown` on writes (the engine holds the slot → `needs_review`) and `not_performed` on reads. There is no idempotency key at Purelymail; a retry after a lost answer gets "user exists" → `duplicate` → `needs_review`, never a second mailbox. **Unverified:** Purelymail's actual error `code` strings. `classify()` falls back on HTTP status and keywords; check the first real failures.
 - **API-provisioned mailboxes are bridged immediately.** On a successful Purelymail `createMailbox`, `runProvisioning` adds, in the same batch, the webmail bridge: a `mail_accounts` row with `smtp_profile = defaultSmtpProfileKey(serviceId, address)` (the same formula the fulfill modal already shows, now also exported from `engine.ts`; a test keeps the two copies equal), access for the staff member, and `mail_account_id`. The shared code is `bridgeAccountStatements()`, also used by manual fulfillment now.
 
-### 39.3 IMAP client (`@altasme/webmail-kit`, `src/imap.ts` + `src/imapTransport.ts`, commit `150ad09`)
+### 40.3 IMAP client (`@altasme/webmail-kit`, `src/imap.ts` + `src/imapTransport.ts`, commit `150ad09`)
 
 Read-only by construction: CAPABILITY → AUTHENTICATE PLAIN (or quoted LOGIN, ASCII only) → **EXAMINE** → `UID FETCH n:* (UID RFC822.SIZE)` → `UID FETCH <uid> (UID BODY.PEEK[])` → LOGOUT. No SELECT/STORE/EXPUNGE/COPY/MOVE/APPEND, so the client's own mail app sees nothing change and nothing gets marked read. Byte-exact literal handling, UIDVALIDITY-aware cursor (`lastUid` in the result), oversized messages reported in `skipped`, errors classified and never containing the password. 9 tests against a scripted fake server in that repo (`npm test`). Both `package.json` pins here moved to that commit.
 
-### 39.4 Poll sync (`mail-worker/src/imapPollSync.ts`, replaces `zcomPollSync.ts`)
+### 40.4 Poll sync (`mail-worker/src/imapPollSync.ts`, replaces `zcomPollSync.ts`)
 
 - Candidates: `inbound_source = 'imap_poll_sync'`, active, bridged to an active inbound-enabled `mail_accounts` row; ≤5 per cron tick, each ≥2 min apart (oldest attempt first). ≤20 message bodies per mailbox per pass, ≤40 MB each.
 - Login: the account's `smtp_profile` entry in `MAIL_SMTP_PROFILES_JSON` (the same one used for sending and client login; Purelymail uses one login for both). IMAP host = the entry's optional `imapHost`/`imapPort`, else `imap.purelymail.com:993` when its `host` is `smtp.purelymail.com`. The entry's `username` must equal the mailbox address, or the sync refuses (same rule as §37 client login).
@@ -1499,31 +1521,31 @@ Read-only by construction: CAPABILITY → AUTHENTICATE PLAIN (or quoted LOGIN, A
 - Not covered: folders other than INBOX, mail sent from the client's own mail app (Purelymail's Sent folder), deletions on Purelymail's side (a message stays in webmail).
 - `mail-worker/src/index.ts` runs it after the package's own `scheduled()`. The Z.com sync and its test were deleted (it never ran).
 
-### 39.5 Schema (needs a live migration + a clienthub edit)
+### 40.5 Schema (needs a live migration + a clienthub edit)
 
 `email_services.provider` was `CHECK (provider IN ('zcom'))` and `email_mailboxes.inbound_source` had no IMAP value. **`docs/migrations/2026-12-09-purelymail-provider.sql`** rebuilds both tables (SQLite can't alter a CHECK) to allow `'purelymail'` (new default) and `'imap_poll_sync'` (new default), copying every row. Verified against a database built from the old schema, with foreign keys on: rows kept, `foreign_key_check` clean, children still reference the rebuilt tables, every index recreated, unknown providers still refused. `tests/emailServices/schema.fixture.sql` carries the new definitions. **This session couldn't write to clienthub** (attaching it was refused), so the same two column lines must be changed in `clienthub/d1/schema.sql`. Until then the drift guard (skipped here, no clienthub checkout) will fail when run next to clienthub.
 
-### 39.6 UI copy
+### 40.6 UI copy
 
 `FulfillMailboxModal.tsx` now describes Purelymail: the mailbox id is prefilled with the address, and the runbook says to add the login to `MAIL_SMTP_PROFILES_JSON` on **both** the worker and the Pages project (`smtp.purelymail.com:465`), plus Purelymail's DNS set (MX, SPF, three DKIM CNAMEs, DMARC CNAME, ownership TXT). The fulfill route's error copy was updated to match.
 
-### 39.7 How this was tested
+### 40.7 How this was tested
 
 `npm test`: **199 pass, 1 skip** (the drift guard): 9 new IMAP-sync tests, 9 Purelymail-adapter tests (request shapes, error and outcome mapping, token/password never in results, a real provision through the engine ending active and bridged, "user exists" → needs_review with no bridge, UI/engine profile-key parity). `npx tsc -p functions/tsconfig.json --noEmit`, `npm run lint`, `npm run build`, `mail-worker` typecheck and `wrangler deploy --dry-run` (bundle only) pass. **Nothing ran against the real Purelymail API or IMAP server, and nothing was deployed.**
 
-### 39.8 Operator checklist
+### 40.8 Operator checklist
 
 1. Back up D1, then run `docs/migrations/2026-12-09-purelymail-provider.sql` against production **before** deploying this code (a Purelymail service insert fails on the old CHECK). Paste the two changed column lines into `clienthub/d1/schema.sql`.
 2. Create a Purelymail API token (Purelymail account → API) and set it as `PURELYMAIL_API_TOKEN` on the ClientKeeper Pages project. The mail worker doesn't need it.
 3. Per client domain: add it in Purelymail, then publish Purelymail's DNS records in Cloudflare. Existing MX/SPF for the domain must be replaced.
 4. Per mailbox: create it from ClientKeeper (or by hand in Purelymail + "Fulfill manually"), then add its login to `MAIL_SMTP_PROFILES_JSON` on **both** the mail worker and the Pages project under the key ClientKeeper shows (`{"host":"smtp.purelymail.com","port":465,"security":"tls","username":"<address>","password":"…"}`), and redeploy both.
 5. `sales@altasme.com` and `mail-worker/wrangler.toml`'s `MAIL_SMTP_HOST` still point at Z.com. That's staff mail, untouched here; move it when that mailbox itself moves.
-6. ~~Existing `zcom` services keep working as manual records~~ **Changed 2026-12-10 (operator: "switch them all to purelymail"):** the migration now moves every existing `zcom` service to `purelymail` and every `zcom_poll_sync` mailbox to `imap_poll_sync` (its step 5). Each moved service then needs a hosting account and each existing mailbox a login (§40.6 step 5).
+6. ~~Existing `zcom` services keep working as manual records~~ **Changed 2026-12-10 (operator: "switch them all to purelymail"):** the migration now moves every existing `zcom` service to `purelymail` and every `zcom_poll_sync` mailbox to `imap_poll_sync` (its step 5). Each moved service then needs a hosting account and each existing mailbox a login (§41.6 step 5).
 7. Watch the first `message_sync` log rows and the first real API errors (39.2's unverified error codes).
 
 ---
 
-## 40. Email Services: several Purelymail accounts, managed from ClientKeeper, with stored mailbox logins [2026-12-09]
+## 41. Email Services: several Purelymail accounts, managed from ClientKeeper, with stored mailbox logins [2026-12-09]
 
 The operator: "ClientKeeper is where we set things up. Please note as well that we may be using multiple purelymail accounts to make our client base." Asked how far ClientKeeper should go with credentials, they chose **everything**:
 - Purelymail accounts and their API tokens are added in ClientKeeper.
@@ -1531,9 +1553,9 @@ The operator: "ClientKeeper is where we set things up. Please note as well that 
 - Nobody edits `MAIL_SMTP_PROFILES_JSON` per mailbox again.
 - Client login still checks the client's own password live.
 
-This supersedes §39.2's single `PURELYMAIL_API_TOKEN` secret (no longer read anywhere) and §39.8 steps 2 and 4.
+This supersedes §40.2's single `PURELYMAIL_API_TOKEN` secret (no longer read anywhere) and §40.8 steps 2 and 4.
 
-### 40.1 Hosting accounts (`email_provider_accounts`)
+### 41.1 Hosting accounts (`email_provider_accounts`)
 
 - **Where staff manage them:** Email Services → **Hosting Accounts** (`/email-services/accounts`, `EmailHostingAccountsPage.tsx`). Staff add an account (name + Purelymail API token), rename it, replace its token, disable or enable it, and **Check** it.
 - **Which roles:** any staff role can view the list. Every change is owner/admin only (`requireEmailAdmin`).
@@ -1553,7 +1575,7 @@ This supersedes §39.2's single `PURELYMAIL_API_TOKEN` secret (no longer read an
   - A service with no account gets the honest placeholder, with a message saying to choose one. So does an account that is missing, disabled or undecryptable. Mailbox creation then fails without using a slot.
   - `getEmailProvider(name, account?, message?)` no longer reads env.
 
-### 40.2 Mailbox logins (`mail_account_credentials`, webmail-kit)
+### 41.2 Mailbox logins (`mail_account_credentials`, webmail-kit)
 
 - **What it is:** for a Purelymail mailbox, ClientKeeper creates an **app password** (`createAppPassword`) under the service's hosting account. It stores it encrypted in webmail-kit's `mail_account_credentials`, keyed by the mailbox's `mail_accounts` row.
 - **What uses it:** the kit's send queue (`resolveAccountSmtpConfig`) and the IMAP inbox sync both use this one login.
@@ -1576,7 +1598,7 @@ This supersedes §39.2's single `PURELYMAIL_API_TOKEN` secret (no longer read an
   - The IMAP sync (`imapPollSync.ts`: `loadAccountCredential`, then `resolveImapConfig`).
   - Client login (§37, `login.ts`). Client login only takes the server and login name from it. The password checked is always the one the client typed, so the stored app password does not open `/mail/client` (tested).
 
-### 40.3 webmail-kit changes (repo `altasme/webmail`, commit `1c71707`, both pins here)
+### 41.3 webmail-kit changes (repo `altasme/webmail`, commit `1c71707`, both pins here)
 
 - **`src/credentials.ts`:**
   - `generateCredentialsKey`, `encryptSecret`/`decryptSecret` (`v1:iv:ct`, context-bound).
@@ -1587,7 +1609,7 @@ This supersedes §39.2's single `PURELYMAIL_API_TOKEN` secret (no longer read an
 - `attemptSendJob` resolves the stored login first.
 - 3 new tests there.
 
-### 40.4 Schema
+### 41.4 Schema
 
 The migration `docs/migrations/2026-12-09-purelymail-provider.sql` (one file with §39's changes) now also:
 - creates `email_provider_accounts` (unique `(provider, name)`) and `mail_account_credentials`;
@@ -1595,7 +1617,7 @@ The migration `docs/migrations/2026-12-09-purelymail-provider.sql` (one file wit
 
 It was re-verified against a database built from the old schema: rows kept, no foreign-key violations, defaults applied, indexes rebuilt. The fixture carries the same definitions. **clienthub's `d1/schema.sql` still has to be updated to match** (this session can't write there).
 
-### 40.5 How this was tested
+### 41.5 How this was tested
 
 - `npm test`: **212 pass, 1 skip** (the drift guard). New tests:
   - `tests/emailServices/providerAccounts.test.ts` (10): token verified, encrypted, never listed or audited; refusals (no key, rejected token, taken name); per-service token selection, disabled and undecryptable accounts; account choice at creation and the move guard; login create/no-op/rotate/revoke-failure; no key / provider failure stores nothing; delete removes the login; IMAP reads with the stored login ahead of an env profile; check records its result.
@@ -1605,7 +1627,7 @@ It was re-verified against a database built from the old schema: rows kept, no f
 - The new page, the account picker and the login buttons were checked in a browser with the API mocked, at 390 px and 1280 px: layout width equals the viewport, no console errors.
 - **Nothing ran against the real Purelymail API, and nothing was deployed.**
 
-### 40.6 Operator checklist (replaces §39.8 steps 2 and 4)
+### 41.6 Operator checklist (replaces §40.8 steps 2 and 4)
 
 1. Back up D1. Run `docs/migrations/2026-12-09-purelymail-provider.sql` against production **before** deploying. Mirror the new tables and columns into `clienthub/d1/schema.sql`.
    - **Done 2026-12-10** on production `altaventures_db`, together with `2026-12-10-proposal-signature-override.sql`. Restore point: Time Travel bookmark `00000231-00000000-0000513d-999e513f4230f692e8d05f6907b673d4`. Both were first rehearsed on a full copy of the live rows: no row lost, `foreign_key_check` empty.
@@ -1620,11 +1642,11 @@ It was re-verified against a database built from the old schema: rows kept, no f
 4. In ClientKeeper → Email Services → Hosting Accounts, add each Purelymail account with its API token (Purelymail → Account → API).
 5. Choose an account on each service (including every former Z.com service, which the migration has switched to Purelymail), then create mailboxes from ClientKeeper. Logins are created automatically. For mailboxes that already exist, use **Create login** on each row.
 6. `PURELYMAIL_API_TOKEN` is no longer read and can be deleted. Existing `MAIL_SMTP_PROFILES_JSON` entries keep working as the fallback. Remove a mailbox's entry once it has a stored login, if you like.
-7. DNS per client domain is unchanged from §39.8 step 3.
+7. DNS per client domain is unchanged from §40.8 step 3.
 
 ---
 
-## 41. Proposals: accept without a signature (client paid directly) [2026-12-10]
+## 42. Proposals: accept without a signature (client paid directly) [2026-12-10]
 
 - **The request:** "for Leads, there should be an option for us to override unsigned proposal cuz some clients pay directly without signing."
 - **Where:** a "Paid Without Signing?" card on the proposal editor (`ProposalEditorPage.tsx`, `AcceptWithoutSignatureCard`). The Leads page and Lead Detail link to the editor.

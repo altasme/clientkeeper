@@ -8,6 +8,7 @@
 // once the client opens it and clicks through.
 
 import type { StaffUser } from "../../../_lib/roles";
+import { deriveBillStatus } from "../../../_lib/billReceipts";
 
 interface Env {
   DB?: D1Database;
@@ -69,7 +70,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ env }) => {
     .prepare(
       `SELECT b.id, b.bill_number, b.token, b.client_type, b.recipient_name, b.currency, b.total_amount,
               b.status, b.issue_date, b.expires_at, b.created_at,
-              c.id AS client_id, c.full_name, c.business_name
+              c.id AS client_id, c.full_name, c.business_name,
+              (SELECT COALESCE(SUM(amount_due), 0) FROM bill_milestones m WHERE m.bill_id = b.id AND m.status = 'paid') AS amount_collected
        FROM bills b
        LEFT JOIN clients c ON c.id = b.client_id
        ORDER BY b.created_at DESC
@@ -90,6 +92,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ env }) => {
       client_id: string | null;
       full_name: string | null;
       business_name: string | null;
+      amount_collected: number;
     }>();
 
   return jsonResponse(
@@ -102,7 +105,9 @@ export const onRequestGet: PagesFunction<Env> = async ({ env }) => {
       recipientName: row.recipient_name,
       currency: row.currency,
       totalAmount: row.total_amount,
+      amountCollected: row.amount_collected,
       status: row.status,
+      derivedStatus: deriveBillStatus(row.status, row.total_amount, row.amount_collected),
       issueDate: row.issue_date,
       expiresAt: row.expires_at,
       createdAt: row.created_at,
@@ -170,18 +175,12 @@ export const onRequestPost: PagesFunction<Env, string, { staffUser: StaffUser }>
     return jsonResponse(400, { error: "That doesn't look like a valid email address." });
   }
 
+  // No ganap.net minimum check anymore [2026-12-10] — Bill of Service no
+  // longer pays through ganap at all (see CLAUDE.md's "removed ganap from
+  // Bill of Service" section), and a manual GCash/bank transfer has no
+  // provider-enforced floor. Every line item is already required to be a
+  // positive whole-peso amount above, so totalAmount is always > 0.
   const totalAmount = lineItems.reduce((sum, item) => sum + item.amount, 0);
-
-  // ganap.net enforces a real minimum transaction amount, discovered
-  // 2026-09-10 during a live ₱1 test on the /foryourbusiness offer
-  // (checkout returned a generic 502, no clear reason given). Checked
-  // here at creation time so staff learn about the floor immediately,
-  // instead of the client hitting a mystery payment failure days later
-  // when they try to pay a bill under that amount.
-  const GANAP_MINIMUM_AMOUNT_PHP = 200;
-  if (totalAmount < GANAP_MINIMUM_AMOUNT_PHP) {
-    return jsonResponse(400, { error: `The total must be at least ₱${GANAP_MINIMUM_AMOUNT_PHP} (ganap.net's payment minimum).` });
-  }
 
   const now = new Date();
   const nowIso = now.toISOString();
@@ -227,6 +226,19 @@ export const onRequestPost: PagesFunction<Env, string, { staffUser: StaffUser }>
       .bind(crypto.randomUUID(), billId, lineItems[i].description, lineItems[i].amount, i, nowIso)
       .run();
   }
+
+  // Every bill gets exactly one milestone at creation, for its full
+  // total — the simple, common case. Staff can split it into a deposit +
+  // balance (or more) afterward via POST .../milestones/:milestoneId/split.
+  // See bill_milestones' own schema comment for why every bill is a
+  // milestone bill rather than branching old/new shapes in application code.
+  await db
+    .prepare(
+      `INSERT INTO bill_milestones (id, bill_id, label, amount_due, sort_order, status, created_at, updated_at)
+       VALUES (?, ?, 'Full Payment', ?, 0, 'pending', ?, ?)`
+    )
+    .bind(crypto.randomUUID(), billId, totalAmount, nowIso, nowIso)
+    .run();
 
   await db
     .prepare(
