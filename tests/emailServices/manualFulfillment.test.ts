@@ -35,7 +35,7 @@ test("client request: reserved with no lease, held indefinitely, never swept, co
   assert.equal(m.address, "sales@acme.ph");
   assert.equal(m.created_by, CLIENT);
   assert.equal(m.created_by_type, "client");
-  assert.equal(m.inbound_source, "zcom_poll_sync");
+  assert.equal(m.inbound_source, "imap_poll_sync");
 
   // Far in the future: the lease sweep must leave it alone.
   const later = new Date(Date.now() + 365 * 86400_000).toISOString();

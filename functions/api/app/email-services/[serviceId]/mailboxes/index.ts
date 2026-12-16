@@ -14,7 +14,8 @@
 import type { StaffUser } from "../../../../../_lib/roles";
 import { loadService, provisionMailbox } from "../../../../../_lib/emailServices/engine";
 import { json, param, readBody, requireEmailAdmin, staffActor, type EmailEnv } from "../../../../../_lib/emailServices/http";
-import { getEmailProvider } from "../../../../../_lib/emailServices/provider";
+import { ensureMailboxLogin } from "../../../../../_lib/emailServices/mailboxLogins";
+import { providerForService } from "../../../../../_lib/emailServices/providerAccounts";
 import { provisionResponse } from "../../../../../_lib/emailServices/responses";
 import { normalizeLocalPart, validateMailboxPassword } from "../../../../../_lib/emailServices/validation";
 
@@ -35,7 +36,8 @@ export const onRequestPost: PagesFunction<EmailEnv, "serviceId", { staffUser: St
   const service = await loadService(env.DB, param(params.serviceId));
   if (!service) return json(404, { error: "Email service not found." });
 
-  const result = await provisionMailbox(env.DB, getEmailProvider(service.provider), {
+  const provider = await providerForService(env.DB, env, service);
+  const result = await provisionMailbox(env.DB, provider, {
     serviceId: service.id,
     domainId: body.domainId,
     localPart,
@@ -44,5 +46,11 @@ export const onRequestPost: PagesFunction<EmailEnv, "serviceId", { staffUser: St
     idempotencyKey,
     actor: staffActor(data.staffUser),
   });
+  // A new Purelymail mailbox gets its webmail login right away (§40). If that
+  // fails the mailbox still exists; staff retry with "Create login".
+  if (result.ok && !result.value.providerError && !result.value.duplicateRequest && result.value.mailbox.status === "active" && service.provider === "purelymail") {
+    const login = await ensureMailboxLogin(env.DB, env, provider, { serviceId: service.id, mailboxId: result.value.mailbox.id, actor: staffActor(data.staffUser) });
+    return provisionResponse(result, { login: login.ok ? { storedAt: login.value.storedAt } : { error: login.error } });
+  }
   return provisionResponse(result);
 };

@@ -36,7 +36,7 @@
 // passwords (it does not affect the mailbox itself or staff access).
 
 import { isValidEmail, normalizeEmail } from "@altasme/webmail-kit/address";
-import { resolveSmtpConfig } from "@altasme/webmail-kit/config";
+import { resolveAccountSmtpConfig } from "@altasme/webmail-kit/credentials";
 import { errorResponse, jsonResponse, readJsonBody } from "@altasme/webmail-kit/http";
 import type { SmtpConfig, SmtpLoginResult } from "@altasme/webmail-kit/smtp";
 import { hmacSha256Hex } from "../crypto";
@@ -125,7 +125,10 @@ export async function handleMailClientLogin(ctx: { request: Request; env: MailCl
 
   const account = await findEligibleAccountByEmail(db, email);
   if (!account) return fail("no_eligible_mailbox", null);
-  const config = resolveSmtpConfig(ctx.env, account.smtpProfile, account.emailAddress);
+  // The mail server and login name come from the mailbox's stored login
+  // (§40) or its env profile; the password checked is always the client's
+  // own, typed here, never the stored app password.
+  const config = await resolveAccountSmtpConfig(ctx.env, { id: account.id, email_address: account.emailAddress, smtp_profile: account.smtpProfile });
   if (!config) return fail("smtp_not_configured", account.id);
   if (normalizeEmail(config.username) !== account.emailAddress) return fail("profile_username_mismatch", account.id);
 

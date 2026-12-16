@@ -96,6 +96,15 @@ export const onRequestPost: PagesFunction<Env, "proposalId", { staffUser: StaffU
     )
     .bind(newStatus, versionNumber, now, proposalId)
     .run();
+  // [2026-12-10] §41: a republish also ends an acceptance-without-signature,
+  // like it ends a real one. Skipped quietly if the columns don't exist yet.
+  if (wasSigned) {
+    try {
+      await db.prepare(`UPDATE proposals SET signature_override_at = NULL, signature_override_by = NULL, signature_override_reason = NULL WHERE id = ?`).bind(proposalId).run();
+    } catch {
+      /* migration 2026-12-10 not run yet: nothing to clear */
+    }
+  }
 
   if (proposal.client_id) {
     await db

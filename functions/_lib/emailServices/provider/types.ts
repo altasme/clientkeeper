@@ -1,6 +1,7 @@
 // Generic email-hosting provider interface (CLAUDE.md §34).
 //
-// Every operation that would touch a real hosting provider (Z.com first)
+// Every operation that would touch a real hosting provider (Purelymail;
+// Z.com was the first target and remains only as a legacy name, §39)
 // goes through this interface, and ONLY through it. Nothing outside the
 // provider/ folder may know a provider's request/response format: adapters
 // translate to and from the normalized shapes below.
@@ -16,15 +17,17 @@
 // Adapters must never put a password, API token, or raw request body in
 // any message, detail or log they return.
 
-export type ProviderName = "zcom";
+export type ProviderName = "zcom" | "purelymail";
 
-// How new mail for a provider-hosted mailbox will reach ClientKeeper's own
-// webmail once the bridge is built (not built yet). Matches
-// email_mailboxes.inbound_source.
-export type InboundSource = "cloudflare_email_routing" | "zcom_poll_sync";
+// How new mail for a provider-hosted mailbox reaches ClientKeeper's own
+// webmail. Matches email_mailboxes.inbound_source. 'imap_poll_sync' is
+// mail-worker/src/imapPollSync.ts (§39); 'zcom_poll_sync' is legacy: it
+// never ran (Z.com had no adapter) and nothing reads it any more.
+export type InboundSource = "cloudflare_email_routing" | "zcom_poll_sync" | "imap_poll_sync";
 
 export const PROVIDER_INBOUND_SOURCE: Record<ProviderName, InboundSource> = {
   zcom: "zcom_poll_sync",
+  purelymail: "imap_poll_sync",
 };
 
 export type ProviderErrorCode =
@@ -105,12 +108,11 @@ export interface MailboxRef extends ProviderServiceRef {
 }
 
 // ---------------------------------------------------------------------------
-// Read-only message access, for the webmail bridge's inbound poll sync
-// (mail-worker/src/zcomPollSync.ts, CLAUDE.md §35). Z.com's real API has
-// List Messages / Show Message Details / Get Attachments endpoints; these
-// shapes are OUR normalized view of them, which an adapter fills in.
-// Z.com's List Messages has no "since" filter, so callers page by date and
-// rely on idempotent re-insertion rather than asking for new mail only.
+// Read-only message access through a provider's own API. Designed for
+// Z.com (which documented such endpoints, §35); no current adapter
+// implements it. Purelymail has no message API, so its adapter returns
+// not_supported and its mail is read over IMAP instead
+// (mail-worker/src/imapPollSync.ts, §39).
 
 export interface ProviderMessageSummary {
   // The provider's own opaque message id; never assumed to be a UUID or
@@ -164,6 +166,16 @@ export interface MessageRef extends ProviderServiceRef {
   providerMessageId: string;
 }
 
+// A login for one mailbox, issued by the provider for ClientKeeper's own
+// use (Purelymail: an app password), so the mailbox's real password is
+// never needed. Stored encrypted (webmail-kit mail_account_credentials).
+export interface ProviderMailboxLogin {
+  username: string;
+  password: string;
+  smtp: { host: string; port: number; security: "tls" | "starttls" };
+  imap: { host: string; port: number } | null;
+}
+
 export interface EmailHostingProvider {
   readonly name: ProviderName;
   status(): ProviderStatus;
@@ -180,4 +192,10 @@ export interface EmailHostingProvider {
   listMessages(ref: MessageListRef): Promise<ProviderResult<ProviderMessageSummary[]>>;
   getMessageDetails(ref: MessageRef): Promise<ProviderResult<ProviderMessageDetails>>;
   getAttachment(ref: MessageRef & { attachmentId: string }): Promise<ProviderResult<{ filename: string; contentType: string; data: ArrayBuffer }>>;
+  // Account level: does the configured credential work? Read-only.
+  checkAccount(): Promise<ProviderResult<{ detail: string }>>;
+  // Issue a new login for one mailbox (label: shown in the provider's UI).
+  createMailboxLogin(ref: MailboxRef & { label: string }): Promise<ProviderResult<ProviderMailboxLogin>>;
+  // Revoke a login createMailboxLogin issued earlier.
+  revokeMailboxLogin(ref: MailboxRef & { password: string }): Promise<ProviderResult<{ revoked: true }>>;
 }

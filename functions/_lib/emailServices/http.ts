@@ -3,11 +3,12 @@
 // add the owner/admin gate for mutations and map engine results.
 
 import type { StaffUser } from "../roles";
+import type { AccountsEnv } from "./providerAccounts";
 import type { Actor } from "./logs";
 import type { EngineResult } from "./engine";
 import { isEmailAdminRole } from "./policy";
 
-export interface EmailEnv {
+export interface EmailEnv extends AccountsEnv {
   DB?: D1Database;
 }
 

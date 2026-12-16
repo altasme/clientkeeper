@@ -100,8 +100,30 @@ export const onRequestGet: PagesFunction<Env, "proposalId"> = async ({ env, para
     .bind(proposalId)
     .first<{ id: string; version_id: string; signer_name: string; signer_title: string | null; signature_data_url: string; ip_address: string | null; signed_at: string }>();
 
+  // [2026-12-10] §41: accepted without a signature. Read on its own and
+  // tolerated if the columns don't exist yet (migration not run), so the
+  // editor keeps working either way.
+  let override: { at: string; byName: string | null; reason: string } | null = null;
+  try {
+    const o = await db
+      .prepare(
+        `SELECT p.signature_override_at AS at, p.signature_override_reason AS reason, u.full_name AS by_name, u.email AS by_email
+         FROM proposals p LEFT JOIN users u ON u.id = p.signature_override_by WHERE p.id = ?`
+      )
+      .bind(proposalId)
+      .first<{ at: string | null; reason: string | null; by_name: string | null; by_email: string | null }>();
+    if (o?.at) override = { at: o.at, byName: o.by_name || o.by_email, reason: o.reason ?? "" };
+  } catch {
+    override = null;
+  }
+  const lead = proposal.lead_id
+    ? await db.prepare(`SELECT full_name, business_name, email, phone, status FROM leads WHERE id = ?`).bind(proposal.lead_id).first<{ full_name: string | null; business_name: string | null; email: string | null; phone: string | null; status: string }>()
+    : null;
+
   return jsonResponse(200, {
     id: proposal.id,
+    signatureOverride: override,
+    lead: lead ? { fullName: lead.full_name, businessName: lead.business_name, email: lead.email, phone: lead.phone, status: lead.status } : null,
     clientId: proposal.client_id,
     leadId: proposal.lead_id,
     prospectFullName: proposal.prospect_full_name,

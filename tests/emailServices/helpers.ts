@@ -2,11 +2,11 @@ import { newDb } from "./d1Shim";
 import { addDomain, assignPlan, type ServiceRow } from "../../functions/_lib/emailServices/engine";
 import { createService } from "../../functions/_lib/emailServices/services";
 import type { Actor } from "../../functions/_lib/emailServices/logs";
-import type { EmailHostingProvider, ProviderError, ProviderMailbox, ProviderResult } from "../../functions/_lib/emailServices/provider";
+import type { EmailHostingProvider, ProviderError, ProviderMailbox, ProviderMailboxLogin, ProviderResult } from "../../functions/_lib/emailServices/provider";
 
 export const STAFF: Actor = { type: "staff", id: "user_admin" };
 
-export async function seed(opts: { planId?: string | null; domain?: string | null } = {}) {
+export async function seed(opts: { planId?: string | null; domain?: string | null; providerAccountId?: string | null } = {}) {
   const db = newDb();
   const now = new Date().toISOString();
   db.raw.prepare(`INSERT INTO users (id, email, full_name, role, created_at) VALUES ('user_admin', 'admin@altasme.com', 'Admin', 'owner', ?)`).run(now);
@@ -19,6 +19,7 @@ export async function seed(opts: { planId?: string | null; domain?: string | nul
     domain: opts.domain === undefined ? "acme.ph" : opts.domain,
     internalNotes: null,
     providerServiceId: null,
+    providerAccountId: opts.providerAccountId ?? null,
     actor: STAFF,
   });
   if (!created.ok) throw new Error(created.error);
@@ -40,7 +41,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // Test-only provider whose behavior each test scripts.
 export class FakeProvider implements EmailHostingProvider {
-  readonly name = "zcom" as const;
+  // Tests that need the Purelymail-only paths (bridge, logins) set "purelymail".
+  name: "zcom" | "purelymail" = "zcom";
   createCalls = 0;
   deleteCalls = 0;
   remote: ProviderMailbox[] = [];
@@ -100,6 +102,27 @@ export class FakeProvider implements EmailHostingProvider {
   }
   getAttachment() {
     return this.nope<never>();
+  }
+
+  // Mailbox logins (§40). Each created login gets a fresh password.
+  loginBehavior: "ok" | ProviderError = "ok";
+  revokeBehavior: "ok" | ProviderError = "ok";
+  logins: { address: string; label: string; password: string }[] = [];
+  revoked: string[] = [];
+  checkBehavior: "ok" | ProviderError = "ok";
+  async checkAccount(): Promise<ProviderResult<{ detail: string }>> {
+    return this.checkBehavior === "ok" ? { ok: true, value: { detail: "Credit: 10" } } : { ok: false, error: this.checkBehavior };
+  }
+  async createMailboxLogin(ref: { address: string; label: string }): Promise<ProviderResult<ProviderMailboxLogin>> {
+    if (this.loginBehavior !== "ok") return { ok: false, error: this.loginBehavior };
+    const password = `app-pw-${this.logins.length + 1}`;
+    this.logins.push({ address: ref.address, label: ref.label, password });
+    return { ok: true, value: { username: ref.address, password, smtp: { host: "smtp.example.test", port: 465, security: "tls" }, imap: { host: "imap.example.test", port: 993 } } };
+  }
+  async revokeMailboxLogin(ref: { password: string }): Promise<ProviderResult<{ revoked: true }>> {
+    if (this.revokeBehavior !== "ok") return { ok: false, error: this.revokeBehavior };
+    this.revoked.push(ref.password);
+    return { ok: true, value: { revoked: true } };
   }
 }
 

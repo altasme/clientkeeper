@@ -7,7 +7,7 @@
 import type { StaffUser } from "../../../../_lib/roles";
 import { loadService, syncService } from "../../../../_lib/emailServices/engine";
 import { engineResponse, json, param, requireEmailAdmin, staffActor, type EmailEnv } from "../../../../_lib/emailServices/http";
-import { getEmailProvider } from "../../../../_lib/emailServices/provider";
+import { providerForService } from "../../../../_lib/emailServices/providerAccounts";
 
 export const onRequestPost: PagesFunction<EmailEnv, "serviceId", { staffUser: StaffUser }> = async ({ env, params, data }) => {
   if (!env.DB) return json(500, { error: "Not configured" });
@@ -15,5 +15,5 @@ export const onRequestPost: PagesFunction<EmailEnv, "serviceId", { staffUser: St
   if (denied) return denied;
   const service = await loadService(env.DB, param(params.serviceId));
   if (!service) return json(404, { error: "Email service not found." });
-  return engineResponse(await syncService(env.DB, getEmailProvider(service.provider), { serviceId: service.id, actor: staffActor(data.staffUser) }));
+  return engineResponse(await syncService(env.DB, await providerForService(env.DB, env, service), { serviceId: service.id, actor: staffActor(data.staffUser) }));
 };

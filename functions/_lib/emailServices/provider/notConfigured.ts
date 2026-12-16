@@ -2,10 +2,10 @@
 //  NOT A WORKING INTEGRATION.  THIS ADAPTER NEVER TALKS TO ANY PROVIDER.
 // ============================================================================
 //
-// Placeholder for the Z.com adapter. No Z.com API documentation or
-// credentials exist yet (CLAUDE.md §34), so nothing about Z.com's real
-// endpoints, auth scheme, payloads or capabilities is known, and none of it
-// is guessed here.
+// Stands in for a provider with no usable adapter: a Purelymail service
+// with no (or a disabled, or undecryptable) hosting account, and the legacy
+// name "zcom" always (Z.com never had an adapter; replaced by Purelymail,
+// §39/§40). The message says which, so staff know what to fix.
 //
 // Every operation returns a `not_configured` failure with
 // outcome 'not_performed' (we provably did nothing, so the engine releases
@@ -13,31 +13,32 @@
 // fabricates an id, and never pretends a mailbox exists. A mailbox can only
 // become 'active' once a real adapter replaces this one.
 //
-// To add the real integration: write provider/zcom.ts implementing
-// EmailHostingProvider against the real documentation, and return it from
-// getEmailProvider() in provider/index.ts when its credentials are present.
-// Nothing outside provider/ needs to change.
+// Real adapters are returned from getEmailProvider() in provider/index.ts
+// when their credentials are present. Nothing outside provider/ changes.
 
 import type { EmailHostingProvider, ProviderError, ProviderName, ProviderResult, ProviderStatus } from "./types";
 
 export const PROVIDER_NOT_CONFIGURED_MESSAGE =
-  "Email provider not configured: the Z.com integration has not been built yet (no API credentials or documentation). Nothing was sent to any provider.";
+  "Email provider not configured: choose a Purelymail hosting account for this service (Email Services -> Hosting accounts). Z.com services have no integration. Nothing was sent to any provider.";
 
 export class NotConfiguredProvider implements EmailHostingProvider {
   // Lets anything that holds a provider check, without guessing from
   // results, that it is the placeholder.
   readonly isPlaceholder = true as const;
 
-  constructor(readonly name: ProviderName) {}
+  constructor(
+    readonly name: ProviderName,
+    private readonly message: string = PROVIDER_NOT_CONFIGURED_MESSAGE
+  ) {}
 
   status(): ProviderStatus {
-    return { configured: false, displayName: providerDisplayName(this.name), message: PROVIDER_NOT_CONFIGURED_MESSAGE };
+    return { configured: false, displayName: providerDisplayName(this.name), message: this.message };
   }
 
   private fail<T>(): Promise<ProviderResult<T>> {
     const error: ProviderError = {
       code: "not_configured",
-      message: PROVIDER_NOT_CONFIGURED_MESSAGE,
+      message: this.message,
       outcome: "not_performed",
       retryable: false,
     };
@@ -80,11 +81,22 @@ export class NotConfiguredProvider implements EmailHostingProvider {
   getAttachment() {
     return this.fail<never>();
   }
+  checkAccount() {
+    return this.fail<never>();
+  }
+  createMailboxLogin() {
+    return this.fail<never>();
+  }
+  revokeMailboxLogin() {
+    return this.fail<never>();
+  }
 }
 
 export function providerDisplayName(name: ProviderName): string {
   switch (name) {
     case "zcom":
-      return "Z.com";
+      return "Z.com (legacy)";
+    case "purelymail":
+      return "Purelymail";
   }
 }

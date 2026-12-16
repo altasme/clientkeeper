@@ -32,6 +32,7 @@ import MailPage from "./pages/MailPage";
 const EmailServicesPage = lazy(() => import("./pages/EmailServicesPage"));
 const EmailServiceDetailPage = lazy(() => import("./pages/EmailServiceDetailPage"));
 const EmailPlansPage = lazy(() => import("./pages/EmailPlansPage"));
+const EmailHostingAccountsPage = lazy(() => import("./pages/EmailHostingAccountsPage"));
 // [2026-11-26] A client's own mailbox (CLAUDE.md §36). Code-split, and
 // mounted OUTSIDE MeProvider below: a client has no staff account, and
 // MeProvider's bootstrap would redirect them to the staff WorkOS login.
@@ -105,6 +106,7 @@ function StaffApp() {
           {/* [2026-11-25] Client email hosting (plans, allowances, provisioning), CLAUDE.md §34. "plans" and "integrations" are matched before ":id". */}
           <Route path="/email-services" element={<Lazy><EmailServicesPage /></Lazy>} />
           <Route path="/email-services/plans" element={<Lazy><EmailPlansPage /></Lazy>} />
+          <Route path="/email-services/accounts" element={<Lazy><EmailHostingAccountsPage /></Lazy>} />
           <Route path="/email-services/integrations" element={<Lazy><MailIntegrationsPage /></Lazy>} />
           <Route path="/email-services/:id" element={<Lazy><EmailServiceDetailPage /></Lazy>} />
           <Route path="/billing" element={<BillingPage />} />
